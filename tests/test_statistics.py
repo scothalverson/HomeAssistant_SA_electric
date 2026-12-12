@@ -99,3 +99,46 @@ async def test_migrated_water_keeps_statistic_identity(hass):
     )
     importer = StatisticsImporter(hass, config)
     assert importer.statistic_id == "sensus_analytics:account_water_water_gal"
+
+
+async def test_retry_requests_only_missing_days_and_preserves_existing_hours(hass, monkeypatch):
+    from datetime import date
+
+    from custom_components.sensus_analytics_electric import statistics as module
+
+    config = entry(
+        hass,
+        data={
+            "utility": "electric",
+            "base_url": "https://example.test/",
+            "account_number": "account",
+            "meter_number": "meter",
+            "unit_type": "kWh",
+        },
+    )
+    client = SimpleNamespace(async_get_hourly_data=AsyncMock(return_value=[row(10, 5), row(11, 99)]))
+    config.runtime_data = SimpleNamespace(client=client)
+    importer = StatisticsImporter(hass, config)
+    incomplete = date(2026, 12, 10)
+    complete = date(2026, 12, 11)
+    recovered_hour = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    missing = AsyncMock(return_value={incomplete: {recovered_hour}, complete: set()})
+    monkeypatch.setattr(importer, "missing_hours", missing)
+    last_hour = datetime(2026, 12, 11, 12, tzinfo=UTC)
+    recorder = SimpleNamespace(
+        async_add_executor_job=AsyncMock(
+            side_effect=[
+                {importer.statistic_id: [{"start": last_hour.timestamp(), "sum": 103}]},
+                {importer.statistic_id: [{"sum": 100}]},
+                {importer.statistic_id: [{"start": last_hour.timestamp(), "state": 3}]},
+            ]
+        ),
+        async_block_till_done=AsyncMock(),
+    )
+    monkeypatch.setattr(module, "get_instance", lambda hass: recorder)
+    write = MagicMock()
+    monkeypatch.setattr(module, "async_add_external_statistics", write)
+    assert await importer.async_retry_missing(incomplete, complete) == (1, {}, [])
+    assert client.async_get_hourly_data.await_count == 1
+    assert client.async_get_hourly_data.await_args.kwargs["target_date"].date() == incomplete
+    assert [(item["state"], item["sum"]) for item in write.call_args.args[2]] == [(5, 105), (3, 108)]

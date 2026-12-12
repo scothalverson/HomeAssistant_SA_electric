@@ -17,6 +17,7 @@ from homeassistant.util import slugify
 
 from .api import SensusAnalyticsApiClientError
 from .const import DOMAIN, LOGGER
+from .coverage import day_hours, day_start, days_in_range
 from .data import settings
 from .sensor import timestamp
 from .units import convert_usage
@@ -113,6 +114,57 @@ class StatisticsImporter:
         usage.update(yesterday)
         if not usage:
             return 0
+        count = await self._write_usage(recorder, usage, last_start, last_sum)
+        self.fingerprint = fingerprint
+        return count
+
+    async def missing_hours(self, first, last):
+        """Find missing readings in an inclusive local date range."""
+        tz = ZoneInfo(self.hass.config.time_zone)
+        rows = await self._rows(
+            get_instance(self.hass), day_start(first, tz), day_start(last + timedelta(days=1), tz), {"state"}
+        )
+        present = {dt_util.utc_from_timestamp(row["start"]) for row in rows if row.get("state") is not None}
+        return {day: day_hours(day, tz) - present for day in days_in_range(first, last)}
+
+    async def async_retry_missing(self, first, last):
+        """Request only incomplete days and add only previously missing hours."""
+        async with self.lock:
+            missing = await self.missing_hours(first, last)
+            tz = ZoneInfo(self.hass.config.time_zone)
+            recovered = {}
+            failures = []
+            for day, hours in missing.items():
+                if not hours:
+                    continue
+                try:
+                    rows = await self.entry.runtime_data.client.async_get_hourly_data(
+                        account_number=self.settings["account_number"],
+                        meter_number=self.settings["meter_number"],
+                        target_date=datetime.combine(day, time.min, tzinfo=tz),
+                    )
+                    for hour, value in hourly_usage(rows, self.settings).items():
+                        if hour in hours:
+                            recovered[hour] = value
+                except SensusAnalyticsApiClientError:
+                    failures.append(day)
+                await asyncio.sleep(0.5)
+            if recovered:
+                recorder = get_instance(self.hass)
+                result = await recorder.async_add_executor_job(
+                    get_last_statistics, self.hass, 1, self.statistic_id, False, {"sum"}
+                )
+                latest = result.get(self.statistic_id, [])
+                last_start = dt_util.utc_from_timestamp(latest[-1]["start"]) if latest else None
+                last_sum = (latest[-1].get("sum") or 0) if latest else 0
+                await self._write_usage(recorder, recovered, last_start, last_sum)
+            remaining = {
+                day: len(hours - recovered.keys()) for day, hours in missing.items() if hours - recovered.keys()
+            }
+            return len(recovered), remaining, failures
+
+    async def _write_usage(self, recorder, usage, last_start, last_sum):
+        """Merge new readings with recorded hours and rebuild the affected running sums."""
         first = min(usage)
         total = 0
         if last_start is not None and last_start < first:
@@ -144,7 +196,6 @@ class StatisticsImporter:
         for index in range(0, len(statistics), IMPORT_CHUNK_HOURS):
             async_add_external_statistics(self.hass, metadata, statistics[index : index + IMPORT_CHUNK_HOURS])
         await recorder.async_block_till_done()
-        self.fingerprint = fingerprint
         return len(statistics)
 
     async def _rows(self, recorder, start, end, types):

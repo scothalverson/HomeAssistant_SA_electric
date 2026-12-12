@@ -42,7 +42,10 @@ Actions under `sensus_analytics_electric`:
 
 - `reload_data`: refresh all meters, or one `config_entry_id`.
 - `import_history`: import from `start_date` (within three years), optionally for one `config_entry_id`. Runs in the background and reports completion/failure in a persistent notification.
+- `retry_missing_hours`: check the recorder and request only dates with missing hours. It fills missing hours, preserves readings already recorded, and reports what is still missing. Provide `start_date`, `end_date`, and optionally `config_entry_id` to check historical gaps. The default range is the most recent seven days whose reporting windows have closed.
 - `restore_legacy`: roll back a migrated gas/water entry by `config_entry_id`.
+
+Each meter has a **Data Health** sensor showing complete dates and how many hours are missing from each incomplete date in the last seven days. The integration creates a Home Assistant notification when a meter reading is more than 48 hours old or hourly data is incomplete after 6 p.m. local time on the following day. It updates the existing notice when the affected dates change and clears it once the data recovers. You can change the two thresholds or disable notifications in the meter settings. The sensor still shows coverage when notifications are disabled.
 
 Credentials stay in Home Assistant config entries and are never logged. Each entry reuses its own asynchronous cookie session and renews it when the portal expires it. Summary polling defaults to five minutes and is configurable. Yesterday’s hourly data is checked every 15 minutes until a full day is available, then hourly to pick up corrections.
 

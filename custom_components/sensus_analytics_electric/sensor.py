@@ -44,13 +44,12 @@ def unique_id(entry, key):
 async def async_setup_entry(hass, entry, async_add_entities):
     """Create the original meter sensors and two freshness sensors."""
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        [
-            SensusSensor(coordinator, entry, key)
-            for key in FIELDS | FRESHNESS_FIELDS
-            if key != "last_hour_rainfall" or coordinator.settings["utility"] == "water"
-        ]
-    )
+    sensors = [
+        SensusSensor(coordinator, entry, key)
+        for key in FIELDS | FRESHNESS_FIELDS
+        if key != "last_hour_rainfall" or coordinator.settings["utility"] == "water"
+    ]
+    async_add_entities([*sensors, SensusDataHealthSensor(entry)])
 
 
 def timestamp(value):
@@ -172,3 +171,25 @@ class SensusSensor(CoordinatorEntity, SensorEntity):
                 return estimate_cost(converted, self.utility, self.settings, self.key == "billing_cost")
             return round(converted, 6) if converted is not None else None
         return value
+
+
+class SensusDataHealthSensor(CoordinatorEntity, SensorEntity):
+    """Show which recent days have usable archived readings."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["complete", "overdue", "incomplete", "overdue_and_incomplete", "unknown"]
+
+    def __init__(self, entry):
+        super().__init__(entry.runtime_data.health)
+        utility = self.coordinator.summary.settings["utility"].title()
+        self._attr_name = f"Sensus Analytics {utility} Data Health"
+        self._attr_unique_id = unique_id(entry, "data_health")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)})
+
+    @property
+    def native_value(self):
+        return (self.coordinator.data or {}).get("status")
+
+    @property
+    def extra_state_attributes(self):
+        return {key: val for key, val in (self.coordinator.data or {}).items() if key != "status"}

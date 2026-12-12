@@ -7,10 +7,12 @@ from homeassistant.components import persistent_notification
 from homeassistant.core import callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
 from .api import SensusAnalyticsApiClientError
 from .const import DOMAIN
+from .health import COVERAGE_DAYS, DEFAULT_HOURLY_GRACE, latest_due_day
 from .migration import async_restore_legacy
 
 
@@ -58,6 +60,46 @@ def async_setup_services(hass):
             hass, message, title="Sensus Analytics history import", notification_id=f"{DOMAIN}_{entry.entry_id}_history"
         )
 
+    async def retry_missing_hours(call):
+        entries = [
+            e
+            for e in hass.config_entries.async_loaded_entries(DOMAIN)
+            if call.data.get("config_entry_id") in (None, e.entry_id)
+        ]
+        if not entries:
+            raise ServiceValidationError("No matching loaded Sensus entry")
+        now = dt_util.now()
+        tasks = []
+        for entry in entries:
+            importer = entry.runtime_data.statistics
+            if importer.history_task and not importer.history_task.done():
+                raise ServiceValidationError(f"A history job is already running for {entry.title}")
+            grace = importer.settings.get("hourly_grace_hour", DEFAULT_HOURLY_GRACE)
+            last = call.data.get("end_date", latest_due_day(now, grace))
+            first = call.data.get("start_date", last - timedelta(days=COVERAGE_DAYS - 1))
+            if not now.date() - timedelta(days=3 * 366) <= first <= last < now.date():
+                raise ServiceValidationError("Choose an ordered range of past dates within the last three years")
+            tasks.append((entry, first, last))
+        for entry, first, last in tasks:
+            entry.runtime_data.statistics.history_task = entry.async_create_background_task(
+                hass, run_retry(entry, first, last), f"{DOMAIN} retry missing hours"
+            )
+
+    async def run_retry(entry, first, last):
+        recovered, remaining, failures = await entry.runtime_data.statistics.async_retry_missing(first, last)
+        lines = [f"Recovered {recovered} hourly readings for {entry.title} from {first} through {last}."]
+        if remaining:
+            lines.append(f"{sum(remaining.values())} hours are still missing across {len(remaining)} dates.")
+        if failures:
+            lines.append(f"Sensus could not be reached or returned an unusable response for {len(failures)} dates.")
+        persistent_notification.async_create(
+            hass,
+            "\n\n".join(lines),
+            title="Sensus Analytics missing readings",
+            notification_id=f"{DOMAIN}_{entry.entry_id}_retry",
+        )
+        await entry.runtime_data.health.async_refresh()
+
     async def restore_legacy(call):
         entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
         if entry is None or entry.domain != DOMAIN:
@@ -75,4 +117,17 @@ def async_setup_services(hass):
         "import_history",
         import_history,
         schema=vol.Schema({vol.Required("start_date"): cv.date, vol.Optional("config_entry_id"): str}),
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "retry_missing_hours",
+        retry_missing_hours,
+        schema=vol.Schema(
+            {
+                vol.Optional("start_date"): cv.date,
+                vol.Optional("end_date"): cv.date,
+                vol.Optional("config_entry_id"): str,
+            }
+        ),
     )

@@ -31,3 +31,23 @@ restore_legacy:
       selector:
         config_entry:
           integration: sensus_analytics_electric
+retry_missing_hours:
+  name: Retry missing hourly readings
+  description: Request only dates without full hourly coverage. Adds any previously missing readings and reports what remains missing.
+  fields:
+    start_date:
+      name: First date
+      description: Defaults to six days before the last date.
+      selector:
+        date:
+    end_date:
+      name: Last date
+      description: Defaults to the most recent day whose reporting window has closed.
+      selector:
+        date:
+    config_entry_id:
+      name: Integration entry
+      description: Leave blank to check all loaded Sensus meters.
+      selector:
+        config_entry:
+          integration: sensus_analytics_electric

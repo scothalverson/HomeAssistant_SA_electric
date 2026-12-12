@@ -13,6 +13,7 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from .api import AuthenticationError, SensusAnalyticsApiClient, SensusAnalyticsApiClientError
 from .const import DOMAIN, LEGACY_DOMAINS, UNITS, UTILITIES
 from .data import settings
+from .health import DEFAULT_HOURLY_GRACE, DEFAULT_METER_AGE
 
 
 def meter_schema(data):
@@ -28,6 +29,13 @@ def meter_schema(data):
         vol.Required("unit_type", default=data.get("unit_type", UNITS[utility][0])): vol.In(UNITS[utility]),
         vol.Required("update_interval_minutes", default=data.get("update_interval_minutes", 5)): vol.All(
             vol.Coerce(int), vol.Range(min=5, max=1440)
+        ),
+        vol.Required("data_alerts", default=data.get("data_alerts", True)): bool,
+        vol.Required("hourly_grace_hour", default=data.get("hourly_grace_hour", DEFAULT_HOURLY_GRACE)): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=23)
+        ),
+        vol.Required("meter_stale_hours", default=data.get("meter_stale_hours", DEFAULT_METER_AGE)): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=720)
         ),
     }
     fields = {

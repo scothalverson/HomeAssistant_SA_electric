@@ -38,7 +38,10 @@
           "tier2_gallons": "Additional second water tier size (0 = unlimited)",
           "tier1_price": "First tier price per configured unit",
           "tier2_price": "Second tier price per configured unit",
-          "tier3_price": "Third tier price per configured unit"
+          "tier3_price": "Third tier price per configured unit",
+          "data_alerts": "Notify when meter data is late or incomplete",
+          "hourly_grace_hour": "Local hour when yesterday’s readings are due (0–23)",
+          "meter_stale_hours": "Maximum meter reading age (hours)"
         }
       },
       "migrate": {
@@ -94,7 +97,10 @@
           "tier2_gallons": "Additional second water tier size (0 = unlimited)",
           "tier1_price": "First tier price per configured unit",
           "tier2_price": "Second tier price per configured unit",
-          "tier3_price": "Third tier price per configured unit"
+          "tier3_price": "Third tier price per configured unit",
+          "data_alerts": "Notify when meter data is late or incomplete",
+          "hourly_grace_hour": "Local hour when yesterday’s readings are due (0–23)",
+          "meter_stale_hours": "Maximum meter reading age (hours)"
         }
       }
     },

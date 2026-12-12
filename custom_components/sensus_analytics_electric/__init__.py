@@ -1,5 +1,7 @@
 """Set up electric, gas and water Sensus utility meters."""
 
+import asyncio
+
 import aiohttp
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
@@ -7,6 +9,7 @@ from .api import SensusAnalyticsApiClient
 from .const import DOMAIN
 from .coordinator import SensusAnalyticsDataUpdateCoordinator
 from .data import RuntimeData, settings
+from .health import DataHealthCoordinator
 from .migration import async_migrate_legacy
 from .services import async_setup_services
 from .statistics import StatisticsImporter
@@ -25,11 +28,19 @@ async def async_setup_entry(hass, entry):
     await coordinator.async_config_entry_first_refresh()
     await async_migrate_legacy(hass, entry)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    importer = entry.runtime_data.statistics = StatisticsImporter(hass, entry)
+    health = entry.runtime_data.health = DataHealthCoordinator(hass, entry, coordinator, importer)
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
-    importer = entry.runtime_data.statistics = StatisticsImporter(hass, entry)
     entry.async_on_unload(coordinator.async_add_listener(importer.async_updated))
     importer.async_updated()
+
+    async def refresh_health_after_initial_import():
+        if importer.task is not None:
+            await asyncio.wait((importer.task,))
+        await health.async_refresh()
+
+    entry.async_create_background_task(hass, refresh_health_after_initial_import(), f"{DOMAIN} check data health")
     return True
 
 

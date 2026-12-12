@@ -35,3 +35,4 @@ class RuntimeData:
     client: Any
     coordinator: Any
     statistics: Any = None
+    health: Any = None
