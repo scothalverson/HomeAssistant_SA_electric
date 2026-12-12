@@ -1,5 +1,5 @@
 {
-  "name": "Sensus Analytics Integration (Electric)",
+  "name": "Sensus Analytics Utilities",
   "content_in_root": false,
-  "filename": "custom_components/sensus_analytics_electric/manifest.json"
+  "homeassistant": "2026.12.1"
 }

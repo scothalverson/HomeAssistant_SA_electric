@@ -1,0 +1,33 @@
+reload_data:
+  name: Refresh meter data
+  description: Refresh configured Sensus utility meters.
+  fields:
+    config_entry_id:
+      name: Integration entry
+      selector:
+        config_entry:
+          integration: sensus_analytics_electric
+import_history:
+  name: Import hourly history
+  description: Import actual hourly utility usage from a past date within three years. Results appear in a notification.
+  fields:
+    start_date:
+      name: Start date
+      required: true
+      selector:
+        date:
+    config_entry_id:
+      name: Integration entry
+      selector:
+        config_entry:
+          integration: sensus_analytics_electric
+restore_legacy:
+  name: Restore original integration
+  description: Restore saved gas or water entity and device ownership, disable the replacement, and enable the original entry.
+  fields:
+    config_entry_id:
+      name: Replacement integration entry
+      required: true
+      selector:
+        config_entry:
+          integration: sensus_analytics_electric

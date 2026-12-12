@@ -1,107 +1,63 @@
-[![](https://img.shields.io/github/release/marlinofdoom/HomeAssistant_SA_electric/all.svg?style=for-the-badge)](https://github.com/marlinofdoom/HomeAssistant_SA_electric/releases)
-[![hacs_badge](https://img.shields.io/badge/HACS-Default-orange.svg?style=for-the-badge)](https://github.com/custom-components/hacs)
-[![](https://img.shields.io/github/license/marlinofdoom/HomeAssistant_SA_electric?style=for-the-badge)](LICENSE)
-[![](https://img.shields.io/badge/MAINTAINER-%40marlinofdoom-red?style=for-the-badge)](https://github.com/marlinofdoom)
-[![](https://img.shields.io/badge/COMMUNITY-FORUM-success?style=for-the-badge)](https://community.home-assistant.io)
+# Sensus Analytics Utilities for Home Assistant
 
-# HomeAssistant - Sensus Analytics Electricity Integration
+One integration for **electricity, natural gas, and water** from Sensus Analytics portals. Based on [marlinofdoom's electric integration](https://github.com/marlinofdoom/HomeAssistant_SA_electric), its gas sibling, and [Zestysoft's water integration](https://github.com/zestysoft/sensus_analytics_integration).
 
-A custom Home Assistant integration to monitor your electricity usage from Sensus Analytics, based on the water-only version by Zestysoft (https://github.com/zestysoft/sensus_analytics_integration/) and similar natural gas-only version by marlinofdoom (https://github.com/marlinofdoom/HomeAssistant_SA_gas)
+Requires Home Assistant **2026.12.1 or newer**. The folder/domain remains `sensus_analytics_electric` to preserve existing electric entries and sensor statistics. Each meter is a separate config entry under the same integration, with its own session and polling coordinator. One utility failing does not disable the others.
 
-## Features
+## Installation
 
-- **Daily Usage**: Monitors daily electric usage.
-- **Usage Unit**: Displays the unit of measurement for electric usage.
-- **Meter Address**: Shows the address of the natural electric meter.
-- **Last Read**: Timestamp of the last meter reading.
-- **Meter Longitude**: Longitude coordinate of the meter's location.
-- **Meter ID**: Unique identifier for the natural electric meter.
-- **Meter Latitude**: Latitude coordinate of the meter's location.
-- **Meter Odometer**: The total cumulative usage recorded by the meter.
-- **Billing Usage**: Total usage amount that has been billed.
-- **Billing Cost**: Total cost of the billed usage.
-- **Daily Fee**: Daily fee based on usage.
-- **Last Hour Usage**: Electric usage for the last hour from the previous day.
-- **Last Hour Temperature**: Temperature data (in °F) for the last hour from the previous day.
-- **Last Hour Timestamp**: Timestamp of the last hour's data from the previous day.
+Copy `custom_components/sensus_analytics_electric` to the Home Assistant `custom_components` directory, replacing the old electric folder, then restart Home Assistant. Existing electric entries load automatically. Under **Settings → Devices & services → Add integration → Sensus Analytics Utilities**, choose a utility or migrate an installed integration.
 
-## Installation via HACS
+For managed updates, open **Settings → Marketplace → Custom repositories** and add the URL of the published fork as an Integration repository. The fork uses `hacs.json` for Marketplace compatibility. Keep a backup of the previous component folder and use the fork’s releases for updates once it is installed.
 
-### **Prerequisites**
+## Replace the three original integrations
 
-- **HACS (Home Assistant Community Store)**: Make sure HACS is installed in your Home Assistant instance. If not, follow the [HACS Installation Guide](https://hacs.xyz/docs/installation/prerequisites).
+1. Back up Home Assistant and the installed integration files. Keep the old gas/water component folders installed for rollback.
+2. Install this component over the electric component and restart. Electric entity IDs and unique IDs stay unchanged.
+3. Add this integration again, choose **Replace an installed gas or water integration**, and select the old gas entry. Review its imported credentials, meter, units, and tariffs, then submit.
+4. Repeat for water. Options override the old config data during import.
+5. Verify readings, dashboards, automations, and Energy statistics before removing any old software.
 
-### **Steps to Install**
+Migration tests the portal and meter before unloading the old entry. It transfers existing sensors and devices using Home Assistant registry APIs, preserving entity IDs, unique IDs, names, areas, and customizations. Existing sensor statistics and Energy dashboard references remain attached to the same IDs. The original config entry is disabled, retained for rollback. Registry snapshots make interrupted transfers resumable. Unsupported/ambiguous sensor identities stop migration.
 
-1. **Open Home Assistant UI**
+Use `sensus_analytics_electric.restore_legacy` with the replacement entry's ID to return gas or water sensors to their original integration. This unloads/disables the replacement, restores registry ownership, and enables the original entry. Do not delete original entries or component files before the migration is accepted.
 
-   Navigate to your Home Assistant instance in your web browser.
+## Sensors
 
-2. **Access HACS**
+Each meter provides daily usage, native usage unit, meter address, last read, coordinates, meter ID, cumulative meter odometer, billing usage, estimated billing cost, estimated daily consumption cost, delayed hourly usage, temperature, and timestamp. Water also provides rainfall. Each meter shows its latest meter reading timestamp and the date covered by the hourly data. The original Last Read sensor retains the portal summary timestamp. Missing readings stay unknown; zero readings stay zero.
 
-   - Click on "**HACS**" in the sidebar.
+Electricity supports kWh/MWh. Water supports US gallons, CCF, cubic feet, and cubic meters. Gas additionally supports therms using the configured **therms per CCF** heat-content factor. Conversions retain fractional precision and never label an unsupported source unit as a supported one. For a new meter, choose units before entering tariffs. Changing a configured meter's identity or unit requires a separate entry to protect its recorded history.
 
-3. **Add Custom Repository**
+Electric charges use commodity price, export credit for negative net usage, and billing-period service fee. Gas charges combine fixed and variable commodity rates plus a billing-period service fee. Water uses three marginal tiers; the second tier size is an additional allowance, matching the original water integration. A zero first tier size means a flat first-tier rate; a zero second tier size makes the second tier unlimited. All prices and tier sizes are in the selected display unit. **These are estimates, not utility bills**: taxes, demand charges, time-of-use rates, and separate import/export registers are not modeled. The daily fee excludes the billing service fee.
 
-   - In HACS, go to the "**Integrations**" tab.
-   - Click on the "**⋮**" (three dots) menu in the top right corner and select "**Custom repositories**".
+## Delayed readings and Energy
 
-4. **Add the Sensus Analytics Repository**
+Sensus generally publishes hourly usage after the day ends. The legacy “last hour” sensors retain their existing meaning: the current local hour **yesterday**. Timestamp sensors now return timezone-aware timestamps. Daily/billing usage sensors retain the original calendar-based reset behavior for compatibility; they are unsuitable for assigning delayed readings to their actual historical hours. Prefer the imported hourly statistic for accurate Energy charts.
 
-   - **Repository URL**: `https://github.com/marlinofdoom/HomeAssistant_SA_electric`
-   - **Category**: Select "**Integration**" from the dropdown menu.
-   - Click "**Add**".
+After a successful refresh, a background importer writes actual hourly usage with original UTC timestamps. The initial import backfills 30 days before the newest published day. Later imports fill gaps and rewrite the newest published day, merging corrections with previously recorded hours so omissions from the portal do not reset the running sum. Repeated local hours on DST transitions stay distinct. Requests are throttled, runs are serialized, and a failed history fetch writes no partial range. Unchanged hourly data is skipped after a successful import.
 
-5. **Install the Integration**
+New statistic IDs are `sensus_analytics_electric:<account>_<meter>_<utility>_<unit>`. Migrated water continues its existing `sensus_analytics:<account>_<meter>_water_<unit>` series. Existing Energy dashboard selections are preserved; select the external hourly statistic manually if you want to switch from daily sensors. Historical database records are never deleted by migration or rollback.
 
-   - After adding the repository, return to the "**Integrations**" tab in HACS.
-   - Search for "**Sensus Analytics Integration**".
-   - Click on the integration and then click "**Install**".
-   - Wait for HACS to download and install the integration. You should see a confirmation message once it's complete.
+Actions under `sensus_analytics_electric`:
 
-6. **Restart Home Assistant**
+- `reload_data`: refresh all meters, or one `config_entry_id`.
+- `import_history`: import from `start_date` (within three years), optionally for one `config_entry_id`. Runs in the background and reports completion/failure in a persistent notification.
+- `restore_legacy`: roll back a migrated gas/water entry by `config_entry_id`.
 
-   - After installation, it's essential to restart Home Assistant to load the new integration.
-   - Go to "**Configuration**" > "**Settings**" > "**System**" > "**Restart**".
-   - Confirm the restart.
+Credentials stay in Home Assistant config entries and are never logged. Each entry reuses its own asynchronous cookie session and renews it when the portal expires it. Summary polling defaults to five minutes and is configurable. Yesterday’s hourly data is checked every 15 minutes until a full day is available, then hourly to pick up corrections.
 
-7. **Configure the Integration via Home Assistant UI**
+## Development
 
-   - Once Home Assistant has restarted, navigate to "**Configuration**" > "**Integrations**".
-   - Click the "**+ Add Integration**" button in the bottom right corner.
-   - Search for "**Sensus Analytics**" and select "**Sensus Analytics Integration**".
-   - Follow the prompts to enter your credentials and settings:
-     - **Base URL**: Enter the base URL for your Sensus Analytics API (e.g., `https://<your_city>.sensus-analytics.com/`).
-     - **Username**: Your Sensus Analytics account username.
-     - **Password**: Your Sensus Analytics account password.
-     - **Account Number**: Your Sensus Analytics account number.
-     - **Electric Meter Number**: Your electric meter number.
-     - **Electric Unit Type**: Choose which unit type you want the data to be used by Home Assistant.
-     - **Electric Commodity Price**: Price per kWh for electricity purchased from utility.
-     - **Electric Solar Credit Price**: (Optional) Price per kWh for electricity sold to utility (i.e. from a solar installation).
-     - **Electric Service Fee**: Price the electric company charges just to have service.
+```sh
+uv venv --python 3.14
+uv pip install --python .venv/bin/python -r requirements-dev.txt
+.venv/bin/ruff check custom_components tests
+.venv/bin/ruff format --check custom_components tests
+.venv/bin/pytest -q
+```
 
-   - Click "**Submit**" to finalize the configuration.
-
-## Sensor Entities
-
-Below are the sensor entities created by this integration:
-
-- `sensor.sensus_analytics_electric_daily_usage`: Daily electric usage.
-- `sensor.sensus_analytics_electric_usage_unit`: Native unit of measurement chosen by Sensus Analytics.
-- `sensor.sensus_analytics_electric_meter_address`: Street address of the electric meter.
-- `sensor.sensus_analytics_electric_last_read`: Timestamp of the last meter reading.
-- `sensor.sensus_analytics_electric_meter_longitude`: Longitude coordinate of the meter's location.
-- `sensor.sensus_analytics_electric_meter_id`: Unique identifier for the electric meter.
-- `sensor.sensus_analytics_electric_meter_latitude`: Latitude coordinate of the meter's location.
-- `sensor.sensus_analytics_electric_meter_odometer`: Total cumulative usage recorded by the meter.
-- `sensor.sensus_analytics_electric_billing_usage`: Total usage amount that has been billed.
-- `sensor.sensus_analytics_electric_billing_cost`: Total cost of the billed usage.
-- `sensor.sensus_analytics_electric_daily_fee`: Daily fee based on usage.
-- `sensor.sensus_analytics_electric_last_hour_usage`: Electric usage for the last hour from the previous day.
-- `sensor.sensus_analytics_last_hour_temperature`: Temperature for the last hour from the previous day.
-- `sensor.sensus_analytics_last_hour_timestamp`: Timestamp of the last hour's data from the previous day.
+Do not commit portal responses, account details, tokens, Home Assistant storage files, or live test fixtures. Tests use synthetic data. Upstream remains the initial Git remote; publish a fork and add an SSH remote under your own GitHub account when ready.
 
 ## License
 
-[Apache 2.0](LICENSE)
+Apache-2.0; see [LICENSE](LICENSE).

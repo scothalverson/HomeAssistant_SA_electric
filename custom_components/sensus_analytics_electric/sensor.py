@@ -1,465 +1,174 @@
-"""Sensor platform for the Sensus Analytics Integration."""
+"""Utility sensors with stable IDs and explicit units."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import callback
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_NAME, DOMAIN
+from .const import DOMAIN
+from .units import as_float, convert_usage, estimate_cost, normalized_unit
 
-
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities):
-    """Set up the Sensus Analytics sensor platform."""
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-    currency = hass.config.currency
-    sensors = [
-        SensusAnalyticsDailyUsageSensor(coordinator, entry),
-        SensusAnalyticsUsageUnitSensor(coordinator, entry),
-        SensusAnalyticsMeterAddressSensor(coordinator, entry),
-        SensusAnalyticsLastReadSensor(coordinator, entry),
-        SensusAnalyticsMeterLongitudeSensor(coordinator, entry),
-        SensusAnalyticsMeterIdSensor(coordinator, entry),
-        SensusAnalyticsMeterLatitudeSensor(coordinator, entry),
-        MeterOdometerSensor(coordinator, entry),
-        SensusAnalyticsBillingUsageSensor(coordinator, entry),
-        SensusAnalyticsBillingCostSensor(coordinator, entry, currency),
-        SensusAnalyticsDailyFeeSensor(coordinator, entry, currency),
-        LastHourUsageSensor(coordinator, entry),
-        LastHourTemperatureSensor(coordinator, entry),
-        LastHourTimestampSensor(coordinator, entry),
-    ]
-    async_add_entities(sensors, True)
+FIELDS = {
+    "daily_usage": "dailyUsage",
+    "usage_unit": "usageUnit",
+    "meter_address": "meterAddress1",
+    "last_read": "lastRead",
+    "meter_longitude": "meterLong",
+    "meter_id": "meterId",
+    "meter_latitude": "meterLat",
+    "meter_odometer": "latestReadUsage",
+    "billing_usage": "billingUsage",
+    "billing_cost": "billingUsage",
+    "daily_fee": "dailyUsage",
+    "last_hour_usage": "usage",
+    "last_hour_temperature": "temp",
+    "last_hour_timestamp": "timestamp",
+    "last_hour_rainfall": "rain",
+}
+FRESHNESS_FIELDS = {"latest_meter_read": "latestReadTime", "hourly_data_date": "hourly_usage_day"}
+USAGE_KEYS = {"daily_usage", "meter_odometer", "billing_usage", "last_hour_usage"}
 
 
-# pylint: disable=too-few-public-methods
-class UsageConversionMixin:
-    """Mixin to provide usage conversion."""
-
-    # pylint: disable=too-many-return-statements
-    # I don't think we need unit conversion for electricity, so I'm commenting out most of it for now.
-    def _convert_usage(self, usage, usage_unit=None):
-        """Convert usage based on configuration and native unit."""
-        if usage is None:
-            return None
-        if usage_unit is None:
-            usage_unit = self.coordinator.data.get("usageUnit")
-
-        config_unit_type = self.coordinator.config_entry.data.get("unit_type")
-
-        if usage_unit == "kWh" and config_unit_type == "MWh":
-            try:
-                return round(float(usage) * 1000)
-            except (ValueError, TypeError):
-                return None
-        elif usage_unit == "MWh" and config_unit_type == "kWh":
-            try:
-                return round(float(usage) / 1000)
-            except (ValueError, TypeError):
-                return None
-        elif usage_unit == "KWH" and config_unit_type == "kWh":
-            return usage
-        return usage
-
-    def _get_usage_unit(self):
-        """Determine the unit of measurement for usage sensors."""
-        usage_unit = self.coordinator.data.get("usageUnit")
-        config_unit_type = self.coordinator.config_entry.data.get("electric_unit_type")
-
-        if usage_unit == "kWh" and config_unit_type == "MWh":
-            return "MWh"
-        if usage_unit == "MWh" and config_unit_type == "kWh":
-            return "kWh"
-        if usage_unit == "KWH" and config_unit_type == "kWh":
-            return "kWh"
-        if usage_unit == "MWH" and config_unit_type == "MWh":
-            return "MWh"
-        return usage_unit
+def unique_id(entry, key):
+    """Keep electric IDs, and reuse imported water/gas registry identities."""
+    if key in entry.data.get("legacy_unique_ids", {}):
+        return entry.data["legacy_unique_ids"][key]
+    suffix = "last_hour_electric_usage" if key == "last_hour_usage" else key
+    return f"{DOMAIN}_{entry.entry_id}_{suffix}"
 
 
-class DynamicUnitSensorBase(UsageConversionMixin, CoordinatorEntity, SensorEntity):
-    """Base class for sensors with dynamic units."""
+async def async_setup_entry(hass, entry, async_add_entities):
+    """Create the original meter sensors and two freshness sensors."""
+    coordinator = entry.runtime_data.coordinator
+    async_add_entities(
+        [
+            SensusSensor(coordinator, entry, key)
+            for key in FIELDS | FRESHNESS_FIELDS
+            if key != "last_hour_rainfall" or coordinator.settings["utility"] == "water"
+        ]
+    )
 
-    def __init__(self, coordinator, entry):
-        """Initialize the dynamic unit sensor base."""
+
+def timestamp(value):
+    """Return a timezone-aware UTC timestamp or no reading."""
+    value = as_float(value)
+    if value is None:
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000, UTC)
+    except ValueError, OverflowError, OSError:
+        return None
+
+
+class SensusSensor(CoordinatorEntity, SensorEntity):
+    """A summary, cost estimate or delayed hourly reading."""
+
+    def __init__(self, coordinator, entry, key):
         super().__init__(coordinator)
-        self.coordinator = coordinator
-        self.entry = entry
-        self._unique_id = f"{DOMAIN}_{entry.entry_id}"
+        self._attr_device_class = None
+        self.entry, self.key = entry, key
+        self.settings = coordinator.settings
+        self.utility = self.settings["utility"]
+        self._attr_unique_id = unique_id(entry, key)
+        label = "Native Usage Unit" if key == "usage_unit" else key.replace("_", " ").title()
+        self._attr_name = f"Sensus Analytics {self.utility.title()} {label}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
-            name=DEFAULT_NAME,
-            manufacturer="Unknown",
-            model="Electric Utility Meter",
+            name=f"Sensus Analytics {self.utility.title()}",
+            manufacturer="Sensus",
+            model=f"{self.utility.title()} Utility Meter",
         )
+        if key in USAGE_KEYS:
+            self._attr_state_class = (
+                SensorStateClass.TOTAL_INCREASING if key == "meter_odometer" else SensorStateClass.TOTAL
+            )
+        if self.utility == "water" and key in ("billing_cost", "daily_fee"):
+            self._attr_state_class = SensorStateClass.TOTAL
+            self._attr_device_class = SensorDeviceClass.MONETARY
+        if key in ("last_read", "last_hour_timestamp", "latest_meter_read"):
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        if key == "hourly_data_date":
+            self._attr_device_class = SensorDeviceClass.DATE
+        if key == "last_hour_temperature":
+            self._attr_device_class = SensorDeviceClass.TEMPERATURE
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if self.key.startswith("last_hour_"):
+            self.async_on_remove(async_track_time_change(self.hass, self._hour_changed, minute=0, second=0))
+
+    @callback
+    def _hour_changed(self, now):
+        self.async_write_ha_state()
+
+    @property
+    def device_class(self):
+        if self.key in USAGE_KEYS:
+            if self.utility == "electric" or (self.utility == "gas" and self.settings["unit_type"] == "therm"):
+                return SensorDeviceClass.ENERGY
+            return SensorDeviceClass.WATER if self.utility == "water" else SensorDeviceClass.GAS
+        return self._attr_device_class
+
+    def hourly_entry(self):
+        """The current local hour on yesterday's portal data (legacy behavior)."""
+        tz = ZoneInfo(self.coordinator.hass.config.time_zone)
+        target = datetime.now(tz) - timedelta(days=1)
+        candidates = []
+        for row in self.coordinator.data.get("hourly_usage_data", []):
+            stamp = timestamp(row.get("timestamp"))
+            if stamp and stamp.astimezone(tz).date() == target.date() and stamp.astimezone(tz).hour == target.hour:
+                candidates.append(row)
+        return candidates[-1] if candidates else {}
 
     @property
     def native_unit_of_measurement(self):
-        """Return the unit of measurement."""
-        unit = self._get_usage_unit()
-        if unit == "KWH":
-            unit = "kWh"  # convert to the HA standard
-        return unit
-
-
-class StaticUnitSensorBase(UsageConversionMixin, CoordinatorEntity, SensorEntity):
-    """Base class for sensors with static units."""
-
-    def __init__(self, coordinator, entry, unit=None, device_class=None):
-        """Initialize the static unit sensor base."""
-        super().__init__(coordinator)
-        self.coordinator = coordinator
-        self.entry = entry
-        self._unique_id = f"{DOMAIN}_{entry.entry_id}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name=DEFAULT_NAME,
-            manufacturer="Unknown",
-            model="Electric Utility Meter",
-        )
-        if unit:
-            self._attr_native_unit_of_measurement = unit
-        if device_class:
-            self._attr_device_class = device_class
-
-
-class SensusAnalyticsDailyUsageSensor(DynamicUnitSensorBase):
-    """Representation of the daily usage sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the daily usage sensor."""
-        super().__init__(coordinator, entry)
-        self._attr_name = f"{DEFAULT_NAME} Daily Usage"
-        self._attr_unique_id = f"{self._unique_id}_daily_usage"
-        self._attr_icon = "mdi:meter-electric-outline"
-        self._attr_device_class = SensorDeviceClass.ENERGY
-        self._attr_state_class = SensorStateClass.TOTAL
+        if self.key in USAGE_KEYS:
+            return self.settings["unit_type"]
+        if self.key in ("billing_cost", "daily_fee"):
+            return self.coordinator.hass.config.currency
+        if self.key in ("meter_latitude", "meter_longitude"):
+            return "°"
+        if self.key == "last_hour_temperature":
+            return {"FAHRENHEIT": "°F", "CELSIUS": "°C", "°F": "°F", "°C": "°C"}.get(
+                self.hourly_entry().get("temp_unit")
+            )
+        if self.key == "last_hour_rainfall":
+            return {"IN": "in", "INCH": "in", "INCHES": "in", "MM": "mm"}.get(
+                str(self.hourly_entry().get("rain_unit")).upper()
+            )
+        return None
 
     @property
     def last_reset(self):
-        """Return the last reset time for the daily usage sensor."""
-        return dt_util.start_of_local_day()
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        daily_usage = self.coordinator.data.get("dailyUsage")
-        return self._convert_usage(daily_usage)
-
-
-class SensusAnalyticsUsageUnitSensor(StaticUnitSensorBase):
-    """Representation of the usage unit sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the usage unit sensor."""
-        super().__init__(coordinator, entry, unit=None)
-        self._attr_name = f"{DEFAULT_NAME} Native Usage Unit"
-        self._attr_unique_id = f"{self._unique_id}_usage_unit"
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        unit = self.coordinator.data.get("usageUnit")
-        if unit == "KWH":
-            unit = "kWh"
-        return unit
-
-
-class SensusAnalyticsMeterAddressSensor(StaticUnitSensorBase):
-    """Representation of the meter address sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the meter address sensor."""
-        super().__init__(coordinator, entry, unit=None)
-        self._attr_name = f"{DEFAULT_NAME} Meter Address"
-        self._attr_unique_id = f"{self._unique_id}_meter_address"
-        self._attr_icon = "mdi:map-marker"
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        return self.coordinator.data.get("meterAddress1")
-
-
-class SensusAnalyticsLastReadSensor(StaticUnitSensorBase):
-    """Representation of the last read timestamp sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the last read sensor."""
-        super().__init__(
-            coordinator,
-            entry,
-            unit=None,
-            device_class=SensorDeviceClass.TIMESTAMP,
-        )
-        self._attr_name = f"{DEFAULT_NAME} Last Read"
-        self._attr_unique_id = f"{self._unique_id}_last_read"
-        self._attr_icon = "mdi:clock-time-nine"
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        last_read_ts = self.coordinator.data.get("lastRead")
-        if last_read_ts:
-            # Convert milliseconds to seconds for timestamp
-            try:
-                return dt_util.utc_from_timestamp(last_read_ts / 1000)
-            except (ValueError, TypeError):
-                return None
+        """Retain legacy daily/billing statistic behavior during migration."""
+        tz = ZoneInfo(self.coordinator.hass.config.time_zone)
+        now = datetime.now(tz)
+        if self.key == "daily_usage" or (self.utility == "water" and self.key == "daily_fee"):
+            return now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if self.key == "billing_usage" or (self.utility == "water" and self.key == "billing_cost"):
+            return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        if self.key == "last_hour_usage":
+            return now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
         return None
 
-
-class SensusAnalyticsMeterLongitudeSensor(StaticUnitSensorBase):
-    """Representation of the meter longitude sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the meter longitude sensor."""
-        super().__init__(coordinator, entry, unit="°")
-        self._attr_name = f"{DEFAULT_NAME} Meter Longitude"
-        self._attr_unique_id = f"{self._unique_id}_meter_longitude"
-        self._attr_icon = "mdi:longitude"
-
     @property
     def native_value(self):
-        """Return the state of the sensor."""
-        return self.coordinator.data.get("meterLong")
-
-
-class SensusAnalyticsMeterIdSensor(StaticUnitSensorBase):
-    """Representation of the meter ID sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the meter ID sensor."""
-        super().__init__(coordinator, entry, unit=None)
-        self._attr_name = f"{DEFAULT_NAME} Meter ID"
-        self._attr_unique_id = f"{self._unique_id}_meter_id"
-        self._attr_icon = "mdi:account"
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        return self.coordinator.data.get("meterId")
-
-
-class SensusAnalyticsMeterLatitudeSensor(StaticUnitSensorBase):
-    """Representation of the meter latitude sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the meter latitude sensor."""
-        super().__init__(coordinator, entry, unit="°")
-        self._attr_name = f"{DEFAULT_NAME} Meter Latitude"
-        self._attr_unique_id = f"{self._unique_id}_meter_latitude"
-        self._attr_icon = "mdi:latitude"
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        return self.coordinator.data.get("meterLat")
-
-
-class MeterOdometerSensor(DynamicUnitSensorBase):
-    """Representation of the meter odometer sensor (previously latest read usage)."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the meter odometer sensor."""
-        super().__init__(coordinator, entry)
-        self._attr_name = f"{DEFAULT_NAME} Meter Odometer"
-        self._attr_unique_id = f"{self._unique_id}_meter_odometer"
-        self._attr_icon = "mdi:meter-electric-outline"
-        self._attr_device_class = SensorDeviceClass.ENERGY
-        self._attr_state_class = SensorStateClass.TOTAL_INCREASING
-
-    @property
-    def last_reset(self):
-        """Return the last reset time for the meter odometer sensor."""
-        return None  # Odometer typically does not reset
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        latest_read_usage = self.coordinator.data.get("latestReadUsage")
-        return self._convert_usage(latest_read_usage)
-
-
-class SensusAnalyticsBillingUsageSensor(DynamicUnitSensorBase):
-    """Representation of the billing usage sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the billing usage sensor."""
-        super().__init__(coordinator, entry)
-        self._attr_name = f"{DEFAULT_NAME} Billing Usage"
-        self._attr_unique_id = f"{self._unique_id}_billing_usage"
-        self._attr_icon = "mdi:meter-electric-outline"
-        self._attr_device_class = SensorDeviceClass.ENERGY
-        self._attr_state_class = SensorStateClass.TOTAL
-
-    @property
-    def last_reset(self):
-        """Return the last reset time for the billing usage sensor."""
-        local_tz = dt_util.get_time_zone(self.hass.config.time_zone)
-        now = datetime.now(local_tz)
-        return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        billing_usage = self.coordinator.data.get("billingUsage")
-        return self._convert_usage(billing_usage)
-
-
-class SensusAnalyticsBillingCostSensor(StaticUnitSensorBase):
-    """Representation of the billing cost sensor."""
-
-    def __init__(self, coordinator, entry, currency):
-        """Initialize the billing cost sensor."""
-        super().__init__(coordinator, entry, unit=currency)
-        self._attr_name = f"{DEFAULT_NAME} Billing Cost"
-        self._attr_unique_id = f"{self._unique_id}_billing_cost"
-        self._attr_icon = "mdi:currency-usd"
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        usage = self.coordinator.data.get("billingUsage")
-        if usage is None:
-            return None
-        usage_electric = self._convert_usage(usage)
-        return self._calculate_electric_cost(usage_electric)
-
-    def _calculate_electric_cost(self, usage_electric):
-        """Calculate the billing cost based on tiers and service fee."""
-        electric_commodity_price = self.coordinator.config_entry.data.get("electric_commodity_price")
-        # electric_solar_credit_price = self.coordinator.config_entry.data.get("electric_solar_credit_price") or 0
-        electric_service_fee = self.coordinator.config_entry.data.get("electric_service_fee")
-
-        cost = electric_service_fee
-        if usage_electric is not None:
-            cost += usage_electric * (electric_commodity_price)
-        return round(cost, 2)
-
-
-class SensusAnalyticsDailyFeeSensor(StaticUnitSensorBase):
-    """Representation of the daily fee sensor."""
-
-    def __init__(self, coordinator, entry, currency):
-        """Initialize the daily fee sensor."""
-        super().__init__(coordinator, entry, unit=currency)
-        self._attr_name = f"{DEFAULT_NAME} Daily Fee"
-        self._attr_unique_id = f"{self._unique_id}_daily_fee"
-        self._attr_icon = "mdi:currency-usd"
-
-    @property
-    def native_value(self):
-        """Return the state of the sensor."""
-        usage = self.coordinator.data.get("dailyUsage")
-        if usage is None:
-            return None
-        usage_electric = self._convert_usage(usage)
-        return self._calculate_daily_electric_fee(usage_electric)
-
-    def _calculate_daily_electric_fee(self, usage_electric):
-        """Calculate the daily fee."""
-        cost = 0
-        electric_commodity_price = self.coordinator.config_entry.data.get("electric_commodity_price")
-        if usage_electric is not None:
-            cost += usage_electric * (electric_commodity_price)
-        return round(cost, 2)
-
-
-class LastHourUsageSensor(DynamicUnitSensorBase):
-    """Representation of the last hour usage sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the last hour usage sensor."""
-        super().__init__(coordinator, entry)
-        self._attr_name = f"{DEFAULT_NAME} Last Hour Usage"
-        self._attr_unique_id = f"{self._unique_id}_last_hour_electric_usage"
-        self._attr_icon = "mdi:meter-electric-outline"
-        self._attr_device_class = SensorDeviceClass.ENERGY
-        self._attr_state_class = SensorStateClass.TOTAL
-
-    @property
-    def last_reset(self):
-        """Return the last reset time for the last hour usage sensor."""
-        local_tz = dt_util.get_time_zone(self.hass.config.time_zone)
-        now = datetime.now(local_tz)
-        return now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
-
-    @property
-    def native_value(self):
-        """Return the usage for the current hour from the previous day."""
-        local_tz = dt_util.get_time_zone(self.hass.config.time_zone)
-        now = datetime.now(local_tz)
-        target_hour = now.hour
-        hourly_data = self.coordinator.data.get("hourly_usage_data", [])
-        if not hourly_data:
-            return None
-
-        # Find the data corresponding to target_hour from the previous day
-        for entry in hourly_data:
-            entry_time = dt_util.utc_from_timestamp(entry["timestamp"] / 1000).astimezone(local_tz)
-            if entry_time.hour == target_hour:
-                usage = entry["usage"]
-                usage_unit = entry.get("usage_unit")
-                return self._convert_usage(usage, usage_unit)
-        return None
-
-
-class LastHourTemperatureSensor(StaticUnitSensorBase):
-    """Representation of the last hour temperature sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the last hour temperature sensor."""
-        super().__init__(coordinator, entry, unit="°F")
-        self._attr_name = f"{DEFAULT_NAME} Last Hour Temperature"
-        self._attr_unique_id = f"{self._unique_id}_last_hour_temperature"
-        self._attr_icon = "mdi:thermometer"
-
-    @property
-    def native_value(self):
-        """Return the temperature for the current hour from the previous day."""
-        local_tz = dt_util.get_time_zone(self.hass.config.time_zone)
-        now = datetime.now(local_tz)
-        target_hour = now.hour
-        hourly_data = self.coordinator.data.get("hourly_usage_data", [])
-        if not hourly_data:
-            return None
-
-        for entry in hourly_data:
-            entry_time = dt_util.utc_from_timestamp(entry["timestamp"] / 1000).astimezone(local_tz)
-            if entry_time.hour == target_hour:
-                temp = entry["temp"]
-                return temp
-        return None
-
-
-class LastHourTimestampSensor(StaticUnitSensorBase):
-    """Representation of the last hour timestamp sensor."""
-
-    def __init__(self, coordinator, entry):
-        """Initialize the last hour timestamp sensor."""
-        super().__init__(coordinator, entry, unit=None)
-        self._attr_name = f"{DEFAULT_NAME} Last Hour Timestamp"
-        self._attr_unique_id = f"{self._unique_id}_last_hour_timestamp"
-        self._attr_icon = "mdi:clock-time-nine"
-
-    @property
-    def native_value(self):
-        """Return the timestamp for the current hour's data from the previous day."""
-        local_tz = dt_util.get_time_zone(self.hass.config.time_zone)
-        now = datetime.now(local_tz)
-        target_hour = now.hour
-        hourly_data = self.coordinator.data.get("hourly_usage_data", [])
-        if not hourly_data:
-            return None
-
-        for entry in hourly_data:
-            entry_timestamp_ms = entry["timestamp"]
-            entry_time = dt_util.utc_from_timestamp(entry_timestamp_ms / 1000).astimezone(local_tz)
-            if entry_time.hour == target_hour:
-                # Return the timestamp as a formatted string
-                return entry_time.strftime("%Y-%m-%d %H:%M:%S")
-        return None
+        data = self.hourly_entry() if self.key.startswith("last_hour_") else self.coordinator.data
+        value = data.get(FIELDS.get(self.key, FRESHNESS_FIELDS.get(self.key)))
+        if self.key in ("last_read", "last_hour_timestamp", "latest_meter_read"):
+            return timestamp(value)
+        if self.key == "usage_unit":
+            return normalized_unit(value)
+        if self.key in USAGE_KEYS or self.key in ("billing_cost", "daily_fee"):
+            source = data.get("usage_unit", data.get("usageUnit"))
+            converted = convert_usage(
+                value, source, self.settings["unit_type"], float(self.settings.get("gas_heat_content_factor", 1))
+            )
+            if self.key in ("billing_cost", "daily_fee"):
+                return estimate_cost(converted, self.utility, self.settings, self.key == "billing_cost")
+            return round(converted, 6) if converted is not None else None
+        return value

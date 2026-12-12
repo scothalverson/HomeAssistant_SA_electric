@@ -78,6 +78,4 @@ jobs:
           draft: false
           prerelease: false
           token: ${{ secrets.GITHUB_TOKEN }}
-          artifacts: |
-            custom_components/**
           commit: ${{ github.sha }}

@@ -1,45 +1,109 @@
 {
-  "title": "Sensus Analytics (Electric)",
+  "title": "Sensus Analytics Utilities",
   "config": {
     "step": {
       "user": {
-        "title": "Configure Sensus Analytics Electric",
+        "title": "Sensus Analytics Utilities",
+        "menu_options": {
+          "utility": "Set up a utility meter",
+          "migrate": "Replace an installed gas or water integration"
+        }
+      },
+      "utility": {
+        "title": "Select utility",
         "data": {
-          "base_url": "Base URL",
+          "utility": "Utility type"
+        }
+      },
+      "meter": {
+        "title": "Configure meter",
+        "description": "Prices and tier sizes use the selected unit. Costs are estimates and exclude taxes. Migrating preserves sensor IDs and disables the old integration after a successful fetch.",
+        "data": {
+          "base_url": "Portal base URL",
           "username": "Username",
           "password": "Password",
-          "account_number": "Account Number",
-          "electric_meter_number": "Electric Meter Number",
-          "electric_unit_type": "Unit Type (kWh)",
-          "electric_commodity_price": "Electric Commodity Price (from utility)",
-          "electric_solar_credit_price": "Solar Credit (Wholesale) Electric Price",
-          "electric_service_fee": "Service Fee"
+          "account_number": "Account number",
+          "meter_number": "Meter number",
+          "unit_type": "Usage and tariff unit",
+          "update_interval_minutes": "Polling interval (minutes)",
+          "electric_commodity_price": "Electric price per configured unit",
+          "electric_solar_credit_price": "Export credit per configured unit",
+          "electric_service_fee": "Electric service fee per billing period",
+          "gas_commodity_fixed_price": "Gas fixed commodity price per configured unit",
+          "gas_commodity_variable_price": "Gas variable commodity price per configured unit",
+          "gas_heat_content_factor": "Therms per CCF",
+          "gas_service_fee": "Gas service fee per billing period",
+          "service_fee": "Water service fee per billing period",
+          "tier1_gallons": "First water tier size in configured units (0 = flat rate)",
+          "tier2_gallons": "Additional second water tier size (0 = unlimited)",
+          "tier1_price": "First tier price per configured unit",
+          "tier2_price": "Second tier price per configured unit",
+          "tier3_price": "Third tier price per configured unit"
+        }
+      },
+      "migrate": {
+        "title": "Choose integration to replace",
+        "description": "The old entry will be kept, disabled, with a registry snapshot for rollback.",
+        "data": {
+          "legacy_entry_id": "Installed integration"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Update portal credentials",
+        "data": {
+          "username": "Username",
+          "password": "Password"
         }
       }
     },
     "error": {
-      "auth": "Authentication failed"
+      "invalid_url": "Enter an HTTP(S) portal URL without credentials, a query, or a fragment.",
+      "invalid_auth": "The portal rejected these credentials.",
+      "cannot_connect": "Could not retrieve the selected meter. Check the portal, account, meter number, and utility type.",
+      "already_configured": "This meter is already configured.",
+      "identity_change": "Add a separate meter entry to change the portal, account, meter number, or units. This protects recorded statistics."
     },
     "abort": {
-      "already_configured": "This account is already configured."
+      "already_configured": "This utility meter is already configured.",
+      "no_legacy_entries": "No eligible gas or water entries remain to migrate.",
+      "reauth_successful": "Credentials updated."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Update Sensus Analytics Configuration",
+        "title": "Meter settings",
+        "description": "Portal, account, meter number, and units identify the existing statistics. Add another entry to change them.",
         "data": {
-          "base_url": "Base URL",
+          "base_url": "Portal base URL",
           "username": "Username",
           "password": "Password",
-          "account_number": "Account Number",
-          "electric_meter_number": "Electric Meter Number",
-          "electric_unit_type": "Unit Type (kWh)",
-          "electric_commodity_price": "Electric Commodity Price (from utility)",
-          "electric_solar_credit_price": "Solar Credit (Wholesale) Electric Price",
-          "electric_service_fee": "Service Fee"
+          "account_number": "Account number",
+          "meter_number": "Meter number",
+          "unit_type": "Usage and tariff unit",
+          "update_interval_minutes": "Polling interval (minutes)",
+          "electric_commodity_price": "Electric price per configured unit",
+          "electric_solar_credit_price": "Export credit per configured unit",
+          "electric_service_fee": "Electric service fee per billing period",
+          "gas_commodity_fixed_price": "Gas fixed commodity price per configured unit",
+          "gas_commodity_variable_price": "Gas variable commodity price per configured unit",
+          "gas_heat_content_factor": "Therms per CCF",
+          "gas_service_fee": "Gas service fee per billing period",
+          "service_fee": "Water service fee per billing period",
+          "tier1_gallons": "First water tier size in configured units (0 = flat rate)",
+          "tier2_gallons": "Additional second water tier size (0 = unlimited)",
+          "tier1_price": "First tier price per configured unit",
+          "tier2_price": "Second tier price per configured unit",
+          "tier3_price": "Third tier price per configured unit"
         }
       }
+    },
+    "error": {
+      "invalid_url": "Enter an HTTP(S) portal URL without credentials, a query, or a fragment.",
+      "invalid_auth": "The portal rejected these credentials.",
+      "cannot_connect": "Could not retrieve the selected meter. Check the portal, account, meter number, and utility type.",
+      "already_configured": "This meter is already configured.",
+      "identity_change": "Add a separate meter entry to change the portal, account, meter number, or units. This protects recorded statistics."
     }
   }
 }
