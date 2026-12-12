@@ -1,7 +1,7 @@
 {
   "domain": "sensus_analytics_electric",
   "name": "Sensus Analytics Utilities",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "documentation": "https://github.com/marlinofdoom/HomeAssistant_SA_electric",
   "issue_tracker": "https://github.com/marlinofdoom/HomeAssistant_SA_electric/issues",
   "dependencies": [

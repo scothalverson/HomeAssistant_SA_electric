@@ -32,7 +32,7 @@ Electric charges use commodity price, export credit for negative net usage, and 
 
 ## Delayed readings and Energy
 
-Sensus generally publishes hourly usage after the day ends. The legacy “last hour” sensors retain their existing meaning: the current local hour **yesterday**. Timestamp sensors now return timezone-aware timestamps. Daily/billing usage sensors retain the original calendar-based reset behavior for compatibility; they are unsuitable for assigning delayed readings to their actual historical hours. Prefer the imported hourly statistic for accurate Energy charts.
+Electricity and gas can appear in Energy on the same day. The integration imports completed hours when Sensus has reported usage, skips the current hour and unpublished zero placeholders, and applies corrections when Sensus updates the previous day's data. Those same-day readings are provisional. Water continues to use readings published after the day ends. The legacy “last hour” sensors still report the current local hour **yesterday**. Use the imported hourly statistics to chart usage at the time it occurred.
 
 After a successful refresh, a background importer writes actual hourly usage with original UTC timestamps. The initial import backfills 30 days before the newest published day. Later imports fill gaps and rewrite the newest published day, merging corrections with previously recorded hours so omissions from the portal do not reset the running sum. Repeated local hours on DST transitions stay distinct. Requests are throttled, runs are serialized, and a failed history fetch writes no partial range. Unchanged hourly data is skipped after a successful import.
 
@@ -47,7 +47,7 @@ Actions under `sensus_analytics_electric`:
 
 Each meter has a **Data Health** sensor showing complete dates and how many hours are missing from each incomplete date in the last seven days. The integration creates a Home Assistant notification when a meter reading is more than 48 hours old or hourly data is incomplete after 6 p.m. local time on the following day. It updates the existing notice when the affected dates change and clears it once the data recovers. You can change the two thresholds or disable notifications in the meter settings. The sensor still shows coverage when notifications are disabled.
 
-Credentials stay in Home Assistant config entries and are never logged. Each entry reuses its own asynchronous cookie session and renews it when the portal expires it. Summary polling defaults to five minutes and is configurable. Yesterday’s hourly data is checked every 15 minutes until a full day is available, then hourly to pick up corrections.
+Credentials stay in Home Assistant config entries and are never logged. Each entry reuses its own asynchronous cookie session and renews it when the portal expires it. Summary polling defaults to five minutes and is configurable. Today's hourly electricity and gas readings are checked every 15 minutes. Yesterday’s hourly data is checked every 15 minutes until a full day is available, then hourly to pick up corrections.
 
 ## Development
 

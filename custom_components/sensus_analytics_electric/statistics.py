@@ -51,6 +51,7 @@ class StatisticsImporter:
         self.task = None
         self.history_task = None
         self.fingerprint = None
+        self.provisional_fingerprint = None
         self.source = "sensus_analytics" if data["utility"] == "water" and data.get("legacy_entry_id") else DOMAIN
         self.statistic_id = f"{self.source}:{slugify(str(data['account_number']))}_{slugify(str(data['meter_number']))}_{data['utility']}_{slugify(data['unit_type'])}"
 
@@ -63,7 +64,7 @@ class StatisticsImporter:
             )
 
     async def async_import(self, start_date=None):
-        """Fetch a complete range before enqueueing any recorder writes."""
+        """Serialize automatic and manual imports for the meter."""
         async with self.lock:
             try:
                 return await self._import(start_date)
@@ -76,10 +77,16 @@ class StatisticsImporter:
     async def _import(self, start_date):
         data = self.entry.runtime_data.coordinator.data or {}
         yesterday = hourly_usage(data.get("hourly_usage_data", []), self.settings)
-        if not yesterday and start_date is None:
-            return 0
         fingerprint = tuple(sorted(yesterday.items()))
-        if start_date is None and fingerprint == self.fingerprint:
+        import_history = start_date is not None or (yesterday and fingerprint != self.fingerprint)
+        provisional = {}
+        provisional_fingerprint = None
+        if start_date is None:
+            provisional = hourly_usage(data.get("provisional_usage_data", []), self.settings)
+            provisional_fingerprint = tuple(sorted(provisional.items()))
+            if provisional_fingerprint == self.provisional_fingerprint:
+                provisional = {}
+        if not import_history and not provisional:
             return 0
         recorder = get_instance(self.hass)
         last = await recorder.async_add_executor_job(
@@ -88,18 +95,39 @@ class StatisticsImporter:
         latest = last.get(self.statistic_id, [])
         last_start = dt_util.utc_from_timestamp(latest[-1]["start"]) if latest else None
         last_sum = (latest[-1].get("sum") or 0) if latest else 0
+        history = {}
+        if import_history:
+            try:
+                history = await self._history(recorder, yesterday, start_date, last_start)
+            except SensusAnalyticsApiClientError:
+                if not provisional:
+                    raise
+                LOGGER.warning("Sensus historical hours unavailable; importing same-day readings and retrying history")
+        usage = {**history, **provisional}
+        if not usage:
+            return 0
+        count = await self._write_usage(recorder, usage, last_start, last_sum)
+        if history:
+            self.fingerprint = fingerprint
+        if provisional:
+            self.provisional_fingerprint = provisional_fingerprint
+        return count
+
+    async def _history(self, recorder, yesterday, start_date, last_start):
+        """Fetch the historical range before making any changes to it."""
         tz = ZoneInfo(self.hass.config.time_zone)
         end_day = min(yesterday).astimezone(tz).date() if yesterday else datetime.now(tz).date() - timedelta(days=1)
         if start_date is None:
-            if last_start is not None:
-                last_day = last_start.astimezone(tz).date()
-                if last_day > end_day:
-                    return 0
-                start_date = last_day
-            else:
-                start_date = end_day - timedelta(days=30)
-        if start_date > end_day:
-            return 0
+            last_day = last_start.astimezone(tz).date() if last_start is not None else None
+            if last_day is not None and last_day > end_day:
+                # Today may already be recorded while yesterday is still arriving.
+                # Find the historical tail so provisional hours cannot skip a gap.
+                end = day_start(end_day + timedelta(days=1), tz)
+                rows = await self._rows(recorder, day_start(end_day, tz), end, {"state"})
+                if not rows:
+                    rows = await self._rows(recorder, datetime(1970, 1, 1, tzinfo=UTC), end, {"state"})
+                last_day = dt_util.utc_from_timestamp(rows[-1]["start"]).astimezone(tz).date() if rows else None
+            start_date = last_day or end_day - timedelta(days=30)
         usage = {}
         day = start_date
         while day < end_day:
@@ -111,12 +139,9 @@ class StatisticsImporter:
             usage.update(hourly_usage(rows, self.settings))
             await asyncio.sleep(0.5)
             day += timedelta(days=1)
-        usage.update(yesterday)
-        if not usage:
-            return 0
-        count = await self._write_usage(recorder, usage, last_start, last_sum)
-        self.fingerprint = fingerprint
-        return count
+        if start_date <= end_day:
+            usage.update(yesterday)
+        return usage
 
     async def missing_hours(self, first, last):
         """Find missing readings in an inclusive local date range."""

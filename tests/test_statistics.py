@@ -84,6 +84,55 @@ async def test_failed_history_fetch_writes_no_partial_range(hass, monkeypatch):
     assert importer.fingerprint is None
 
 
+async def test_previous_day_correction_rebuilds_already_imported_same_day_sum(hass, monkeypatch):
+    from custom_components.sensus_analytics_electric import statistics as module
+
+    config = entry(
+        hass,
+        data={
+            "utility": "electric",
+            "base_url": "https://example.test/",
+            "account_number": "account",
+            "meter_number": "meter",
+            "unit_type": "kWh",
+        },
+    )
+    previous, today = row(11, 3), row(12, 6)
+    data = {"provisional_usage_data": [today]}
+    config.runtime_data = SimpleNamespace(coordinator=SimpleNamespace(data=data))
+    importer = StatisticsImporter(hass, config)
+    previous_start = previous["timestamp"] / 1000
+    today_start = today["timestamp"] / 1000
+    recorder = SimpleNamespace(
+        async_add_executor_job=AsyncMock(
+            side_effect=[
+                {importer.statistic_id: [{"start": previous_start, "sum": 103}]},
+                {importer.statistic_id: [{"start": today_start, "sum": 109}]},
+                {importer.statistic_id: [{"start": previous_start, "state": 3}]},
+                {importer.statistic_id: [{"sum": 100}]},
+                {
+                    importer.statistic_id: [
+                        {"start": previous_start, "state": 3},
+                        {"start": today_start, "state": 6},
+                    ]
+                },
+            ]
+        ),
+        async_block_till_done=AsyncMock(),
+    )
+    monkeypatch.setattr(module, "get_instance", lambda hass: recorder)
+    write = MagicMock()
+    monkeypatch.setattr(module, "async_add_external_statistics", write)
+
+    assert await importer.async_import() == 1
+    assert write.call_args.args[2][0]["sum"] == 109
+    data["hourly_usage_data"] = [row(11, 4)]
+    assert await importer.async_import() == 2
+    assert [(item["state"], item["sum"]) for item in write.call_args.args[2]] == [(4, 104), (6, 110)]
+    assert await importer.async_import() == 0
+    assert write.call_count == 2
+
+
 @pytest.mark.asyncio
 async def test_migrated_water_keeps_statistic_identity(hass):
     config = entry(

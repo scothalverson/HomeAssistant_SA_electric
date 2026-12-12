@@ -8,7 +8,13 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import AuthenticationError, SensusAnalyticsApiClientError
 from .const import DOMAIN, LOGGER
+from .coverage import day_hours
 from .data import settings
+from .sensor import timestamp
+from .units import as_float
+
+HOUR = timedelta(hours=1)
+HOURLY_RETRY = timedelta(minutes=15)
 
 
 class SensusAnalyticsDataUpdateCoordinator(DataUpdateCoordinator):
@@ -21,6 +27,9 @@ class SensusAnalyticsDataUpdateCoordinator(DataUpdateCoordinator):
         self._hourly_rows = []
         self._hourly_attempt_day = None
         self._next_hourly_poll = None
+        self._provisional_day = None
+        self._provisional_rows = {}
+        self._next_provisional_poll = None
         super().__init__(
             hass,
             LOGGER,
@@ -38,11 +47,12 @@ class SensusAnalyticsDataUpdateCoordinator(DataUpdateCoordinator):
         except SensusAnalyticsApiClientError as err:
             raise UpdateFailed(str(err)) from err
         now = datetime.now(UTC)
-        target = now.astimezone(ZoneInfo(self.hass.config.time_zone)) - timedelta(days=1)
+        local_now = now.astimezone(ZoneInfo(self.hass.config.time_zone))
+        target = local_now - timedelta(days=1)
         day = target.date()
         if day != self._hourly_attempt_day or now >= self._next_hourly_poll:
             self._hourly_attempt_day = day
-            self._next_hourly_poll = now + timedelta(minutes=15)
+            self._next_hourly_poll = now + HOURLY_RETRY
             try:
                 rows = await self.client.async_get_hourly_data(**meter, target_date=target)
             except SensusAnalyticsApiClientError:
@@ -62,7 +72,44 @@ class SensusAnalyticsDataUpdateCoordinator(DataUpdateCoordinator):
                     next_midnight = midnight + timedelta(days=1)
                     expected = int((next_midnight.timestamp() - midnight.timestamp()) // 3600)
                     if sum(row.get("usage") is not None for row in self._hourly_rows) >= expected:
-                        self._next_hourly_poll = now + timedelta(hours=1)
+                        self._next_hourly_poll = now + HOUR
         data["hourly_usage_data"] = self._hourly_rows
         data["hourly_usage_day"] = self._hourly_day
+        if self.settings["utility"] in ("electric", "gas"):
+            await self._update_provisional(meter, now, local_now, timestamp(data.get("latestReadTime")))
+            data["provisional_usage_data"] = list(self._provisional_rows.values())
         return data
+
+    async def _update_provisional(self, meter, now, local_now, meter_read):
+        """Cache today's completed hours with evidence that the portal has reported them."""
+        day = local_now.date()
+        if day != self._provisional_day:
+            self._provisional_day = day
+            self._provisional_rows.clear()
+            self._next_provisional_poll = now
+        if now < self._next_provisional_poll:
+            return
+        self._next_provisional_poll = now + HOURLY_RETRY
+        completed = {start for start in day_hours(day, local_now.tzinfo) if start + HOUR <= now}
+        if not completed:
+            return
+        try:
+            rows = await self.client.async_get_hourly_data(**meter, target_date=local_now)
+        except SensusAnalyticsApiClientError:
+            LOGGER.debug("Same-day hourly data unavailable for %s meter", self.settings["utility"])
+            return
+
+        readings = {}
+        reported_through = None
+        for row in rows:
+            start, value = timestamp(row.get("timestamp")), as_float(row.get("usage"))
+            if start not in completed or value is None:
+                continue
+            readings[start] = row
+            # Sensus pads today's unpublished tail with zeroes. A nonzero hour or
+            # a meter read after the interval gives us evidence of coverage.
+            if value or (meter_read is not None and start + HOUR <= meter_read <= now):
+                if reported_through is None or reported_through < start:
+                    reported_through = start
+        if reported_through is not None:
+            self._provisional_rows.update({start: row for start, row in readings.items() if start <= reported_through})

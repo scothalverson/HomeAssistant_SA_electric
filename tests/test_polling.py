@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import pytest
 from conftest import entry
 
 from custom_components.sensus_analytics_electric import coordinator as coordinator_module
@@ -62,3 +63,48 @@ async def test_summary_polls_reuse_complete_hours_and_keep_previous_day_until_pu
     assert client.async_get_data.await_count == 4
     assert client.async_get_hourly_data.await_count == 3
     assert data["hourly_usage_day"] == hour_zero.date()
+    assert "provisional_usage_data" not in data
+
+
+@pytest.mark.parametrize("utility", ["electric", "gas"])
+async def test_same_day_poll_ignores_unpublished_and_open_hours(hass, monkeypatch, utility):
+    class Clock(datetime):
+        current = datetime(2026, 12, 12, 12, 17, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.current.astimezone(tz)
+
+    monkeypatch.setattr(coordinator_module, "datetime", Clock)
+    config = entry(
+        hass,
+        data={
+            "base_url": "https://example.test/",
+            "utility": utility,
+            "account_number": "account",
+            "meter_number": "meter",
+        },
+    )
+    midnight = datetime(2026, 12, 12, 7, tzinfo=UTC)
+    readings = [0, 1, 1, 0, 0, 5, 6]
+    rows = [
+        {"timestamp": (midnight + timedelta(hours=hour)).timestamp() * 1000, "usage": value}
+        for hour, value in enumerate(readings)
+    ]
+    summary = {"latestReadTime": rows[2]["timestamp"]}
+    client = AsyncMock()
+    client.async_get_data.side_effect = lambda **kwargs: summary.copy()
+    client.async_get_hourly_data.side_effect = [[], rows, [], [], [], rows, []]
+    coordinator = SensusAnalyticsDataUpdateCoordinator(hass, config, client)
+    data = await coordinator._async_update_data()
+    assert data["provisional_usage_data"] == rows[:3]
+    Clock.current += timedelta(minutes=5)
+    assert (await coordinator._async_update_data())["provisional_usage_data"] == rows[:3]
+    assert client.async_get_hourly_data.await_count == 2
+    Clock.current += timedelta(minutes=10)
+    assert (await coordinator._async_update_data())["provisional_usage_data"] == rows[:3]
+    summary["latestReadTime"] = rows[4]["timestamp"]
+    Clock.current += timedelta(minutes=15)
+    assert (await coordinator._async_update_data())["provisional_usage_data"] == rows[:4]
+    Clock.current = midnight + timedelta(days=1)
+    assert (await coordinator._async_update_data())["provisional_usage_data"] == []
