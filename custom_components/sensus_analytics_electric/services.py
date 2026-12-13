@@ -4,14 +4,17 @@ from datetime import timedelta
 
 import voluptuous as vol
 from homeassistant.components import persistent_notification
-from homeassistant.core import callback
+from homeassistant.core import SupportsResponse, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
 from .api import SensusAnalyticsApiClientError
-from .const import DOMAIN
+from .const import DOMAIN, LOGGER
+from .data import pricing_mode
+from .dpu_gas_schedule import async_refresh_gas_schedule
 from .health import COVERAGE_DAYS, DEFAULT_HOURLY_GRACE, latest_due_day
 from .migration import async_restore_legacy
 
@@ -19,6 +22,29 @@ from .migration import async_restore_legacy
 @callback
 def async_setup_services(hass):
     """Register actions once, for any of the configured utilities."""
+
+    def gas_meters():
+        return [
+            e.runtime_data.statistics
+            for e in hass.config_entries.async_loaded_entries(DOMAIN)
+            if e.runtime_data.statistics.costs is not None
+            and e.runtime_data.statistics.settings["utility"] == "gas"
+            and pricing_mode(e.runtime_data.statistics.settings) == "dpu"
+        ]
+
+    async def update_dpu_gas_rates(call):
+        if not (importers := gas_meters()):
+            raise ServiceValidationError("Enable Los Alamos DPU tariffs on a loaded Sensus gas meter first")
+        return await async_refresh_gas_schedule(hass, importers, call.data["force"])
+
+    async def scheduled_gas_update(now):
+        if (meters := gas_meters()) and meters[0].costs.tariffs.gas.get("updates") == "automatic":
+            try:
+                await async_refresh_gas_schedule(hass, meters, False)
+            except ServiceValidationError as err:
+                LOGGER.warning("Will retry the DPU schedule tomorrow: %s", err)
+
+    async_track_time_change(hass, scheduled_gas_update, hour=8, minute=15, second=0)
 
     async def refresh(call):
         for entry in hass.config_entries.async_loaded_entries(DOMAIN):
@@ -117,6 +143,14 @@ def async_setup_services(hass):
         "import_history",
         import_history,
         schema=vol.Schema({vol.Required("start_date"): cv.date, vol.Optional("config_entry_id"): str}),
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "update_dpu_gas_rates",
+        update_dpu_gas_rates,
+        schema=vol.Schema({vol.Optional("force", default=False): cv.boolean}),
+        supports_response=SupportsResponse.OPTIONAL,
     )
     async_register_admin_service(
         hass,

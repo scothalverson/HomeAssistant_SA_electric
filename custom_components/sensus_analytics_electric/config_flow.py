@@ -6,7 +6,6 @@ import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
@@ -14,6 +13,7 @@ from .api import AuthenticationError, SensusAnalyticsApiClient, SensusAnalyticsA
 from .const import DOMAIN, LEGACY_DOMAINS, UNITS, UTILITIES
 from .data import settings
 from .health import DEFAULT_HOURLY_GRACE, DEFAULT_METER_AGE
+from .rate_flow import RateFlow
 
 
 def meter_schema(data):
@@ -38,30 +38,6 @@ def meter_schema(data):
             vol.Coerce(int), vol.Range(min=1, max=720)
         ),
     }
-    fields = {
-        "electric": {"electric_commodity_price": 0, "electric_solar_credit_price": 0, "electric_service_fee": 0},
-        "gas": {
-            "gas_commodity_fixed_price": 0,
-            "gas_commodity_variable_price": 0,
-            "gas_service_fee": 0,
-            "gas_heat_content_factor": 1,
-        },
-        "water": {
-            "service_fee": 0,
-            "tier1_gallons": 0,
-            "tier1_price": 0,
-            "tier2_gallons": 0,
-            "tier2_price": 0,
-            "tier3_price": 0,
-        },
-    }[utility]
-    for key, default in fields.items():
-        validator = (
-            vol.All(vol.Coerce(float), vol.Range(min=0.000001))
-            if key == "gas_heat_content_factor"
-            else cv.positive_float
-        )
-        schema[vol.Required(key, default=data.get(key, default))] = validator
     return vol.Schema(schema)
 
 
@@ -103,7 +79,7 @@ def meter_identity(data):
     return f"{data['base_url'].rstrip('/').lower()}|{data['utility']}|{data['account_number']}|{data['meter_number']}"
 
 
-class SensusAnalyticsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+class SensusAnalyticsConfigFlow(RateFlow, config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     async def async_step_user(self, user_input=None):
@@ -129,8 +105,13 @@ class SensusAnalyticsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # Also detect older electric entries with their original unique ID.
                 if any(meter_identity(settings(e)) == meter_identity(data) for e in self._async_current_entries()):
                     return self.async_abort(reason="already_configured")
-                return self.async_create_entry(title=f"Sensus Analytics ({data['utility'].title()})", data=data)
+                self._data = data
+                return await self.async_step_rates()
         return self.async_show_form(step_id="meter", data_schema=meter_schema(self._data), errors=errors)
+
+    def finish_rates(self, changes):
+        data = {**self._data, **changes}
+        return self.async_create_entry(title=f"Sensus Analytics ({data['utility'].title()})", data=data)
 
     async def async_step_migrate(self, user_input=None):
         sources = {
@@ -198,8 +179,15 @@ def settings_legacy(entry):
     )
 
 
-class SensusAnalyticsOptionsFlow(config_entries.OptionsFlow):
+class SensusAnalyticsOptionsFlow(RateFlow, config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
+        self._data = settings(self.config_entry)
+        return self.async_show_menu(step_id="init", menu_options=["rates", "meter"])
+
+    def finish_rates(self, changes):
+        return self.async_create_entry(title="", data={**self.config_entry.options, **changes})
+
+    async def async_step_meter(self, user_input=None):
         current = settings(self.config_entry)
         errors = {}
         if user_input is not None:
@@ -215,5 +203,5 @@ class SensusAnalyticsOptionsFlow(config_entries.OptionsFlow):
                 # Statistics and tariffs depend on these identities and units. Add another entry instead.
                 errors["base"] = "identity_change"
             else:
-                return self.async_create_entry(title="", data=user_input)
-        return self.async_show_form(step_id="init", data_schema=meter_schema(current), errors=errors)
+                return self.finish_rates(user_input)
+        return self.async_show_form(step_id="meter", data_schema=meter_schema(current), errors=errors)

@@ -3,13 +3,17 @@
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription, SensorStateClass
+from homeassistant.const import UnitOfPower
 from homeassistant.core import callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .data import pricing_mode
+from .dpu import COST_UPDATED, HOUR, ZONE
 from .units import as_float, convert_usage, estimate_cost, normalized_unit
 
 FIELDS = {
@@ -31,6 +35,38 @@ FIELDS = {
 }
 FRESHNESS_FIELDS = {"latest_meter_read": "latestReadTime", "hourly_data_date": "hourly_usage_day"}
 USAGE_KEYS = {"daily_usage", "meter_odometer", "billing_usage", "last_hour_usage"}
+DEMAND_SENSORS = (
+    SensorEntityDescription(
+        key="peak_demand",
+        name="Peak Demand",
+        device_class=SensorDeviceClass.POWER,
+        native_unit_of_measurement=UnitOfPower.KILO_WATT,
+        suggested_display_precision=3,
+        icon="mdi:chart-bell-curve",
+    ),
+    SensorEntityDescription(
+        key="peak_demand_time",
+        name="Peak Demand Time",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        icon="mdi:clock-outline",
+    ),
+    SensorEntityDescription(
+        key="demand_charge",
+        name="Demand Charge",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement="USD",
+        suggested_display_precision=2,
+        icon="mdi:cash",
+    ),
+    SensorEntityDescription(
+        key="demand_headroom",
+        name="Demand Headroom",
+        device_class=SensorDeviceClass.POWER,
+        native_unit_of_measurement=UnitOfPower.KILO_WATT,
+        suggested_display_precision=3,
+        icon="mdi:arrow-expand-vertical",
+    ),
+)
 
 
 def unique_id(entry, key):
@@ -42,14 +78,18 @@ def unique_id(entry, key):
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    """Create the original meter sensors and two freshness sensors."""
+    """Create meter sensors and the optional DPU billing total."""
     coordinator = entry.runtime_data.coordinator
     sensors = [
         SensusSensor(coordinator, entry, key)
         for key in FIELDS | FRESHNESS_FIELDS
         if key != "last_hour_rainfall" or coordinator.settings["utility"] == "water"
     ]
-    async_add_entities([*sensors, SensusDataHealthSensor(entry)])
+    sensors.append(SensusDataHealthSensor(entry))
+    if coordinator.settings["utility"] == "electric" and entry.runtime_data.statistics.costs is not None:
+        sensors.append(SensusBillingTotal(coordinator, entry))
+        sensors.extend(SensusDemandSensor(coordinator, entry, description) for description in DEMAND_SENSORS)
+    async_add_entities(sensors)
 
 
 def timestamp(value):
@@ -97,6 +137,10 @@ class SensusSensor(CoordinatorEntity, SensorEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
+        if pricing_mode(self.settings) != "simple" and self.key in ("billing_cost", "daily_fee"):
+            costs = self.entry.runtime_data.statistics.costs
+            if costs is not None:
+                self.async_on_remove(async_dispatcher_connect(self.hass, costs.signal, self.async_write_ha_state))
         if self.key.startswith("last_hour_"):
             self.async_on_remove(async_track_time_change(self.hass, self._hour_changed, minute=0, second=0))
 
@@ -144,6 +188,9 @@ class SensusSensor(CoordinatorEntity, SensorEntity):
     @property
     def last_reset(self):
         """Retain legacy daily/billing statistic behavior during migration."""
+        if pricing_mode(self.settings) != "simple" and self.key == "billing_cost" and self.utility == "water":
+            costs = self.entry.runtime_data.statistics.costs
+            return costs.billing_start if costs is not None else None
         tz = ZoneInfo(self.coordinator.hass.config.time_zone)
         now = datetime.now(tz)
         if self.key == "daily_usage" or (self.utility == "water" and self.key == "daily_fee"):
@@ -156,6 +203,12 @@ class SensusSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def native_value(self):
+        if pricing_mode(self.settings) != "simple" and self.key in ("billing_cost", "daily_fee"):
+            costs = self.entry.runtime_data.statistics.costs
+            if costs is None:
+                return None
+            estimate = costs.billing if self.key == "billing_cost" else costs.daily
+            return round(estimate, 2) if estimate is not None else None
         data = self.hourly_entry() if self.key.startswith("last_hour_") else self.coordinator.data
         value = data.get(FIELDS.get(self.key, FRESHNESS_FIELDS.get(self.key)))
         if self.key in ("last_read", "last_hour_timestamp", "latest_meter_read"):
@@ -171,6 +224,128 @@ class SensusSensor(CoordinatorEntity, SensorEntity):
                 return estimate_cost(converted, self.utility, self.settings, self.key == "billing_cost")
             return round(converted, 6) if converted is not None else None
         return value
+
+
+class SensusDemandSensor(CoordinatorEntity, SensorEntity):
+    """Show the active DPU electric billing period's measured demand."""
+
+    def __init__(self, coordinator, entry, description):
+        super().__init__(coordinator)
+        self.entity_description = description
+        self.costs = entry.runtime_data.statistics.costs
+        if description.key == "demand_charge":
+            self._attr_native_unit_of_measurement = self.costs.currency
+        self._attr_unique_id = unique_id(entry, description.key)
+        self._attr_name = f"Sensus Analytics Electric {description.name}"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)})
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(self.hass, self.costs.signal, self.async_write_ha_state))
+
+    @property
+    def native_value(self):
+        if (demand := self.costs.demand) is None:
+            return None
+        return {
+            "peak_demand": round(demand.peak_kw, 6),
+            "peak_demand_time": demand.peak_hour,
+            "demand_charge": round(demand.charge, 2),
+            "demand_headroom": round(demand.headroom_kw, 6),
+        }[self.entity_description.key]
+
+    @property
+    def extra_state_attributes(self):
+        if (demand := self.costs.demand) is None:
+            return {}
+        attrs = {
+            "billing_period_start": self.costs.billing_start.astimezone(self.costs.zone).date().isoformat(),
+            "billing_period_end": self.costs.billing_end.astimezone(self.costs.zone).date().isoformat(),
+        }
+        if self.entity_description.key == "demand_charge":
+            attrs.update(rate_per_kw=demand.rate, charge_with_tax=round(demand.charge * (1 + demand.tax), 2))
+        elif self.entity_description.key == "demand_headroom":
+            attrs.update(
+                latest_hour_start=demand.latest_hour.isoformat(),
+                latest_hour_end=(demand.latest_hour + HOUR).isoformat(),
+                latest_hour_kw=round(demand.latest_kw, 6),
+            )
+        return attrs
+
+
+class SensusBillingTotal(CoordinatorEntity, SensorEntity):
+    """The combined electricity, gas and water cost for one DPU account."""
+
+    _attr_name = "Sensus Analytics Total Billing Cost"
+    _attr_has_entity_name = False
+    _attr_native_unit_of_measurement = "USD"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator)
+        self.account = str(coordinator.settings["account_number"])
+        self.mode = pricing_mode(coordinator.settings)
+        self.zone = ZoneInfo(coordinator.hass.config.time_zone) if self.mode == "advanced" else ZONE
+        if self.mode == "advanced":
+            self._attr_native_unit_of_measurement = coordinator.hass.config.currency
+        self._attr_unique_id = unique_id(entry, "total_billing_cost")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)})
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(self.hass, COST_UPDATED, self._cost_updated))
+
+    @callback
+    def _cost_updated(self, account):
+        if account == self.account:
+            self.async_write_ha_state()
+
+    def _cost_importers(self):
+        meters = []
+        for entry in self.hass.config_entries.async_loaded_entries(DOMAIN):
+            importer = entry.runtime_data.statistics
+            if (
+                importer.costs is not None
+                and str(importer.settings["account_number"]) == self.account
+                and pricing_mode(importer.settings) == self.mode
+            ):
+                meters.append(importer.costs)
+        return meters
+
+    def _billing_period(self, meters):
+        if len(meters) != 3 or {meter.utility for meter in meters} != {"electric", "gas", "water"}:
+            return None
+        start = meters[0].billing_start
+        if start is None or any(meter.billing is None or meter.billing_start != start for meter in meters):
+            return None
+        return start, {f"{meter.utility}_cost": round(meter.billing, 2) for meter in meters}
+
+    @property
+    def native_value(self):
+        if period := self._billing_period(self._cost_importers()):
+            return round(sum(period[1].values()), 2)
+        return None
+
+    @property
+    def last_reset(self):
+        if period := self._billing_period(self._cost_importers()):
+            return period[0]
+        return None
+
+    @property
+    def extra_state_attributes(self):
+        meters = self._cost_importers()
+        attributes = {"recent_costs": {meter.utility: meter.recent_costs for meter in meters}}
+        if period := self._billing_period(meters):
+            start, costs = period
+            attributes.update(billing_period_start=start.astimezone(self.zone).date().isoformat(), **costs)
+            end = meters[0].billing_end
+            if end is not None and all(meter.billing_end == end for meter in meters):
+                attributes["billing_period_end"] = end.astimezone(self.zone).date().isoformat()
+                if all(meter.projected_billing is not None for meter in meters):
+                    attributes["projected_billing_cost"] = round(sum(meter.projected_billing for meter in meters), 2)
+        return attributes
 
 
 class SensusDataHealthSensor(CoordinatorEntity, SensorEntity):

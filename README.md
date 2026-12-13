@@ -28,7 +28,7 @@ Each meter provides daily usage, native usage unit, meter address, last read, co
 
 Electricity supports kWh/MWh. Water supports US gallons, CCF, cubic feet, and cubic meters. Gas additionally supports therms using the configured **therms per CCF** heat-content factor. Conversions retain fractional precision and never label an unsupported source unit as a supported one. For a new meter, choose units before entering tariffs. Changing a configured meter's identity or unit requires a separate entry to protect its recorded history.
 
-Electric charges use commodity price, export credit for negative net usage, and billing-period service fee. Gas charges combine fixed and variable commodity rates plus a billing-period service fee. Water uses three marginal tiers; the second tier size is an additional allowance, matching the original water integration. A zero first tier size means a flat first-tier rate; a zero second tier size makes the second tier unlimited. All prices and tier sizes are in the selected display unit. **These are estimates, not utility bills**: taxes, demand charges, time-of-use rates, and separate import/export registers are not modeled. The daily fee excludes the billing service fee.
+In Simple mode, electric charges use commodity price, export credit for negative net usage, and billing-period service fee. Gas charges combine fixed and variable commodity rates plus a billing-period service fee. Water uses three marginal tiers; the second tier size is an additional allowance, matching the original water integration. A zero first tier size means a flat first-tier rate; a zero second tier size makes the second tier unlimited. All prices and tier sizes are in the selected display unit. **Simple estimates** exclude taxes, demand charges, time-of-use rates, and separate import/export registers. The daily fee excludes the billing service fee.
 
 ## Delayed readings and Energy
 
@@ -48,6 +48,46 @@ Actions under `sensus_analytics_electric`:
 Each meter has a **Data Health** sensor showing complete dates and how many hours are missing from each incomplete date in the last seven days. The integration creates a Home Assistant notification when a meter reading is more than 48 hours old or hourly data is incomplete after 6 p.m. local time on the following day. It updates the existing notice when the affected dates change and clears it once the data recovers. You can change the two thresholds or disable notifications in the meter settings. The sensor still shows coverage when notifications are disabled.
 
 Credentials stay in Home Assistant config entries and are never logged. Each entry reuses its own asynchronous cookie session and renews it when the portal expires it. Summary polling defaults to five minutes and is configurable. Today's hourly electricity and gas readings are checked every 15 minutes. Yesterday’s hourly data is checked every 15 minutes until a full day is available, then hourly to pick up corrections.
+
+## Set prices in Home Assistant
+
+Open **Settings → Devices & services → Sensus Analytics Utilities** and select **Configure → Rate configuration** on the meter you want to edit. New meters also offer a pricing mode during setup. Login, polling and alert settings are available separately.
+
+| Mode | Where prices apply | Available settings |
+| --- | --- | --- |
+| Simple | One meter | Basic unit prices, service fees, electricity export credit, gas conversion and water tiers |
+| Advanced | One meter, using Home Assistant’s currency and time zone | Effective dates, taxes, service fees, hourly electricity pricing, demand, gas prices and seasonal water tiers |
+| Los Alamos DPU | Shared residential profile in USD and Mountain time | County rate presets, billing dates and the monthly gas schedule |
+
+For Advanced or DPU, select an existing date to correct a price or **Add a new effective date** to keep previous prices intact. Review the calendar, enter the prices, then check the summary and submit. Enter tax as a percentage such as `7.6875`. Corrections to older prices and read dates recalculate historical costs. Use the same billing calendar and pricing mode across the three meters for a combined estimate.
+
+- Electricity uses prices per kWh. Peak hours support a daily window, weekdays and a range of months. Earlier end times wrap past midnight. Each hour uses its own local weekday and month. Enter equal prices for a flat rate. Export credit applies to negative hourly readings only.
+- Water tiers use the first allowance and the additional second allowance. A zero width makes that tier unlimited. Select January through December for year-round tier pricing. Advanced water prices are per configured unit. DPU prices are per thousand gallons with tier sizes in gallons.
+- Advanced gas prices combine fixed and variable amounts per configured unit. DPU gas uses dated prices per therm, heat content and an elevation factor.
+- Usage rates apply from local midnight on the effective date. Service and demand fees, including their tax rate, use the schedule in effect when the billing cycle began. Start the pricing history on a known read date for complete estimates.
+- Advanced and DPU write separate hourly cost statistics. If you switch modes, update the selected cost source in Energy. Simple mode uses the meter summary and stops new hourly cost imports.
+
+## Los Alamos DPU cost estimates
+
+The **Los Alamos DPU** option reads the existing `sensus_dpu_rates.json` profile in the Home Assistant configuration directory or creates one on first save. Review the initial residential defaults against your bill. The editor reloads affected DPU meters after saving. Manual file edits require a meter reload. Choose the USD cost statistic for each meter in Energy. The profile expects electricity in kWh or MWh, gas in CCF, and water in US gallons.
+
+Electric Schedule 6-B uses the local 5–11 p.m. window and the highest one-hour demand in each DPU billing period. Gas is priced using the effective rate and heat content for each portion of the billing period. Water follows the seasonal residential tiers. Billing estimates include service fees and tax. Daily consumption estimates include commodity and tax. When one DPU account has electricity, gas, and water estimates for the same billing period, the **Sensus Analytics Total Billing Cost** sensor shows their sum. Missing Sensus readings leave costs incomplete. Import data alone cannot price separately metered solar exports, and the estimates cover electricity, gas, and water charges.
+
+The combined sensor also exposes a projection for the full billing cycle and per-utility costs for yesterday and the last seven completed days. The projection extrapolates usage costs from reported hours and includes service charges and recorded demand once. The historical breakdown includes reported and expected hour counts so a dashboard can show missing periods separately from zero usage.
+
+The DPU electric meter exposes four demand sensors. **Peak Demand** gives the highest hourly average in kW since the last meter read. **Peak Demand Time** marks the start of the first hour that reached that peak. **Demand Charge** shows the amount before tax, with the tax-inclusive amount in `charge_with_tax`. The billing estimate already includes this charge. **Demand Headroom** subtracts the latest reported hourly average from the peak. Check `latest_hour_start`, `latest_hour_end`, and `latest_hour_kw` for the interval used. Sensus reports completed hours with a delay, so this margin describes past usage only. All four sensors wait for the first reading of each cycle and recalculate when readings are corrected.
+
+For users who maintain the file directly, the profile contains `start_date`, the first date to price, and `meter_read_day` (1, 8, 15, or 22). Set `start_date` to the start of a known billing period. Add exceptions to the nominal read day in `actual_read_dates` as ISO dates. The rate sections are:
+
+- `electric`: `on_peak` and `off_peak` in dollars per kWh, `demand` in dollars per kW, `service_fee` in dollars per cycle, and `tax` as a fraction. The editor stores these fields in the dated `rates` list after the first edit. Legacy single-rate profiles are still supported.
+- `gas`: `service_fee`, `elevation_factor`, `tax`, and `rates`, a list of `start` dates with `price` in dollars per therm and `heat_content` from DPU. `rates_end` is the exclusive end of the published schedule.
+- `water`: `tax` and `rates`, a list of `start` dates with `service_fee`, the October–April `flat` price, and three May–September `peak` prices, all commodity prices in dollars per thousand gallons.
+
+See [DPU rates and fees](https://www.losalamosnm.gov/Services/Public-Utilities/Rates-and-Fees) for the tariff schedules.
+
+Only gas prices and heat content are retrieved from the county. Choose **Check daily at 8:15 AM** for built-in updates in Home Assistant local time, **Use an existing Home Assistant automation** to keep calling `sensus_analytics_electric.update_dpu_gas_rates` on your own schedule, or **Manual rates only** to skip scheduled downloads. Existing profiles default to the existing automation option. The lookup checkbox previews a published rate without saving. Electricity, water, taxes and service fees are maintained locally.
+
+The action downloads the official schedule when the rate window starting on the 8th is missing. Later runs retry if DPU publishes late. The action adds verified rates and heat content to the local profile and recalculates gas costs without restarting Home Assistant. Set `force: true` to check the published schedule even when the current window is already covered.
 
 ## Development
 

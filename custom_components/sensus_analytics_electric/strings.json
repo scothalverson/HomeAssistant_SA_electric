@@ -17,7 +17,7 @@
       },
       "meter": {
         "title": "Configure meter",
-        "description": "Prices and tier sizes use the selected unit. Costs are estimates and exclude taxes. Migrating preserves sensor IDs and disables the old integration after a successful fetch.",
+        "description": "Connect to your utility portal and choose your units. You can select a pricing mode on the next screen.",
         "data": {
           "base_url": "Portal base URL",
           "username": "Username",
@@ -26,19 +26,6 @@
           "meter_number": "Meter number",
           "unit_type": "Usage and tariff unit",
           "update_interval_minutes": "Polling interval (minutes)",
-          "electric_commodity_price": "Electric price per configured unit",
-          "electric_solar_credit_price": "Export credit per configured unit",
-          "electric_service_fee": "Electric service fee per billing period",
-          "gas_commodity_fixed_price": "Gas fixed commodity price per configured unit",
-          "gas_commodity_variable_price": "Gas variable commodity price per configured unit",
-          "gas_heat_content_factor": "Therms per CCF",
-          "gas_service_fee": "Gas service fee per billing period",
-          "service_fee": "Water service fee per billing period",
-          "tier1_gallons": "First water tier size in configured units (0 = flat rate)",
-          "tier2_gallons": "Additional second water tier size (0 = unlimited)",
-          "tier1_price": "First tier price per configured unit",
-          "tier2_price": "Second tier price per configured unit",
-          "tier3_price": "Third tier price per configured unit",
           "data_alerts": "Notify when meter data is late or incomplete",
           "hourly_grace_hour": "Local hour when yesterday’s readings are due (0–23)",
           "meter_stale_hours": "Maximum meter reading age (hours)"
@@ -57,34 +44,18 @@
           "username": "Username",
           "password": "Password"
         }
-      }
-    },
-    "error": {
-      "invalid_url": "Enter an HTTP(S) portal URL without credentials, a query, or a fragment.",
-      "invalid_auth": "The portal rejected these credentials.",
-      "cannot_connect": "Could not retrieve the selected meter. Check the portal, account, meter number, and utility type.",
-      "already_configured": "This meter is already configured.",
-      "identity_change": "Add a separate meter entry to change the portal, account, meter number, or units. This protects recorded statistics."
-    },
-    "abort": {
-      "already_configured": "This utility meter is already configured.",
-      "no_legacy_entries": "No eligible gas or water entries remain to migrate.",
-      "reauth_successful": "Credentials updated."
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Meter settings",
-        "description": "Portal, account, meter number, and units identify the existing statistics. Add another entry to change them.",
+      },
+      "rates": {
+        "title": "Rate configuration",
+        "description": "**Simple** uses standard prices and fees. **Advanced** uses a separate schedule for this meter in your Home Assistant time zone. **Los Alamos DPU** uses the shared residential schedule in Mountain time. Only gas prices and heat content can update from the county website. Review preset rates for your account.",
         "data": {
-          "base_url": "Portal base URL",
-          "username": "Username",
-          "password": "Password",
-          "account_number": "Account number",
-          "meter_number": "Meter number",
-          "unit_type": "Usage and tariff unit",
-          "update_interval_minutes": "Polling interval (minutes)",
+          "pricing_mode": "Pricing mode"
+        }
+      },
+      "simple": {
+        "title": "Simple rates",
+        "description": "Enter prices in {currency} per {unit} and service fees per billing cycle. Simple estimates exclude taxes and demand charges. Switching to Simple stops hourly cost updates and the combined bill for this account.",
+        "data": {
           "electric_commodity_price": "Electric price per configured unit",
           "electric_solar_credit_price": "Export credit per configured unit",
           "electric_service_fee": "Electric service fee per billing period",
@@ -97,11 +68,74 @@
           "tier2_gallons": "Additional second water tier size (0 = unlimited)",
           "tier1_price": "First tier price per configured unit",
           "tier2_price": "Second tier price per configured unit",
-          "tier3_price": "Third tier price per configured unit",
-          "data_alerts": "Notify when meter data is late or incomplete",
-          "hourly_grace_hour": "Local hour when yesterday’s readings are due (0–23)",
-          "meter_stale_hours": "Maximum meter reading age (hours)"
+          "tier3_price": "Third tier price per configured unit"
         }
+      },
+      "schedule": {
+        "title": "Billing and rate schedule",
+        "description": "{scope}. Choose an existing date to correct its rates, or add a new date to preserve past prices. Changes to the calendar can recalculate previous bills.",
+        "data": {
+          "period": "Rate to edit or add",
+          "start_date": "First date to price meter readings",
+          "meter_read_day": "Usual meter read day",
+          "actual_read_dates": "Exceptions to the usual read day",
+          "rates_end": "Gas coverage ends on this date (exclusive)",
+          "updates": "County gas schedule updates",
+          "download_gas": "Look up gas price and heat content on the county website",
+          "clear_dates": "Clear all meter read exceptions"
+        },
+        "data_description": {
+          "actual_read_dates": "Enter dates separated by commas in YYYY-MM-DD format, one per month.",
+          "meter_read_day": "Short months use their last day when necessary.",
+          "updates": "The county publishes prices and heat content on a monthly schedule. Choose manual to skip scheduled downloads. A forced update still runs.",
+          "rates_end": "Use the 8th of the month after the last covered month.",
+          "download_gas": "Preview the selected month’s published values before saving. For a new date, looks up the current month."
+        }
+      },
+      "tariff": {
+        "title": "Prices and fees",
+        "description": "Enter {currency} per {unit} for usage and {currency} per cycle for the service fee. Usage prices change on the effective date. Service and demand charges use the rate at the start of each billing cycle.",
+        "data": {
+          "start": "Effective date",
+          "service_fee": "Service fee",
+          "tax_percent": "Tax (%)",
+          "off_peak": "Off-peak price",
+          "on_peak": "On-peak price",
+          "demand": "Demand charge per kW",
+          "export_credit": "Credit per exported kWh",
+          "peak_start": "Peak hours start",
+          "peak_end": "Peak hours end (exclusive)",
+          "weekdays": "Peak days",
+          "first_month": "First peak month",
+          "last_month": "Last peak month (inclusive)",
+          "flat": "Off-season flat price",
+          "first": "First tier size",
+          "second": "Second tier size (additional)",
+          "tier_1": "Peak season price for tier 1",
+          "tier_2": "Peak season price for tier 2",
+          "tier_3": "Peak season price for tier 3",
+          "price": "Gas price per therm",
+          "heat_content": "Heat content (therms per CCF)",
+          "elevation_factor": "Elevation factor",
+          "fixed_price": "Fixed commodity price",
+          "variable_price": "Variable commodity price",
+          "remove_rate": "Remove this effective date"
+        },
+        "data_description": {
+          "tax_percent": "Enter 7.6875 for a 7.6875% tax.",
+          "demand": "Applied once to the highest hourly average. Enter 0 to disable.",
+          "export_credit": "Only applies when an hourly reading is negative.",
+          "peak_end": "An earlier end time makes the window run past midnight. For a flat rate, use the same price for both periods.",
+          "first": "Enter 0 for one tier. DPU tier sizes use gallons.",
+          "second": "Enter 0 for an unlimited second tier.",
+          "first_month": "Choose January through December for year-round peak pricing.",
+          "price": "DPU gas prices take effect on the 8th.",
+          "remove_rate": "Removing a date extends the previous rate and may change historical costs."
+        }
+      },
+      "review": {
+        "title": "Review rate changes",
+        "description": "**{mode}**\n\n{change}.\n\n{summary}\n\nPricing begins {start}. The usual read day is {day}.\n\n{scope} Home Assistant will recalculate affected costs when you submit."
       }
     },
     "error": {
@@ -109,7 +143,170 @@
       "invalid_auth": "The portal rejected these credentials.",
       "cannot_connect": "Could not retrieve the selected meter. Check the portal, account, meter number, and utility type.",
       "already_configured": "This meter is already configured.",
-      "identity_change": "Add a separate meter entry to change the portal, account, meter number, or units. This protects recorded statistics."
+      "identity_change": "Add a separate meter entry to change the portal, account, meter number, or units. This protects recorded statistics.",
+      "dpu_unit": "Los Alamos DPU requires USD and a meter in kWh, MWh, CCF for gas, or gallons for water.",
+      "profile": "Could not read the stored rate schedule. Check its dates and fields before continuing.",
+      "invalid_rate": "Enter finite, nonnegative prices and a tax between 0 and 100 percent.",
+      "invalid_dates": "Use comma-separated YYYY-MM-DD dates with at most one exception per month.",
+      "invalid_factor": "Enter positive heat content and elevation factors.",
+      "invalid_hours": "Select at least one peak day and different start and end hours.",
+      "last_rate": "Keep at least one effective rate.",
+      "duplicate": "That effective date already exists. Select it from the schedule to correct it.",
+      "coverage": "The earliest rate must cover the first date being priced.",
+      "gas_date": "DPU gas windows begin on the 8th.",
+      "gas_end": "Gas coverage must end on the 8th after the last rate.",
+      "gas_gap": "Each month through the end of gas coverage needs a rate.",
+      "write_failed": "The rate profile could not be saved. Check Home Assistant file permissions.",
+      "county_unavailable": "Could not verify this month’s county schedule. Retry later or turn off lookup and enter the rate manually."
+    },
+    "abort": {
+      "already_configured": "This utility meter is already configured.",
+      "no_legacy_entries": "No eligible gas or water entries remain to migrate.",
+      "reauth_successful": "Credentials updated.",
+      "stale": "The shared rate schedule changed while you were editing. Reopen Rate configuration to review the latest values."
+    }
+  },
+  "options": {
+    "step": {
+      "meter": {
+        "title": "Meter settings",
+        "description": "Portal, account, meter number, and units identify the existing statistics. Add another entry to change them.",
+        "data": {
+          "base_url": "Portal base URL",
+          "username": "Username",
+          "password": "Password",
+          "account_number": "Account number",
+          "meter_number": "Meter number",
+          "unit_type": "Usage and tariff unit",
+          "update_interval_minutes": "Polling interval (minutes)",
+          "data_alerts": "Notify when meter data is late or incomplete",
+          "hourly_grace_hour": "Local hour when yesterday’s readings are due (0–23)",
+          "meter_stale_hours": "Maximum meter reading age (hours)"
+        }
+      },
+      "init": {
+        "title": "Sensus Analytics Utilities",
+        "menu_options": {
+          "rates": "Rate configuration",
+          "meter": "Meter, login and data alerts"
+        }
+      },
+      "rates": {
+        "title": "Rate configuration",
+        "description": "**Simple** uses standard prices and fees. **Advanced** uses a separate schedule for this meter in your Home Assistant time zone. **Los Alamos DPU** uses the shared residential schedule in Mountain time. Only gas prices and heat content can update from the county website. Review preset rates for your account.",
+        "data": {
+          "pricing_mode": "Pricing mode"
+        }
+      },
+      "simple": {
+        "title": "Simple rates",
+        "description": "Enter prices in {currency} per {unit} and service fees per billing cycle. Simple estimates exclude taxes and demand charges. Switching to Simple stops hourly cost updates and the combined bill for this account.",
+        "data": {
+          "electric_commodity_price": "Electric price per configured unit",
+          "electric_solar_credit_price": "Export credit per configured unit",
+          "electric_service_fee": "Electric service fee per billing period",
+          "gas_commodity_fixed_price": "Gas fixed commodity price per configured unit",
+          "gas_commodity_variable_price": "Gas variable commodity price per configured unit",
+          "gas_heat_content_factor": "Therms per CCF",
+          "gas_service_fee": "Gas service fee per billing period",
+          "service_fee": "Water service fee per billing period",
+          "tier1_gallons": "First water tier size in configured units (0 = flat rate)",
+          "tier2_gallons": "Additional second water tier size (0 = unlimited)",
+          "tier1_price": "First tier price per configured unit",
+          "tier2_price": "Second tier price per configured unit",
+          "tier3_price": "Third tier price per configured unit"
+        }
+      },
+      "schedule": {
+        "title": "Billing and rate schedule",
+        "description": "{scope}. Choose an existing date to correct its rates, or add a new date to preserve past prices. Changes to the calendar can recalculate previous bills.",
+        "data": {
+          "period": "Rate to edit or add",
+          "start_date": "First date to price meter readings",
+          "meter_read_day": "Usual meter read day",
+          "actual_read_dates": "Exceptions to the usual read day",
+          "rates_end": "Gas coverage ends on this date (exclusive)",
+          "updates": "County gas schedule updates",
+          "download_gas": "Look up gas price and heat content on the county website",
+          "clear_dates": "Clear all meter read exceptions"
+        },
+        "data_description": {
+          "actual_read_dates": "Enter dates separated by commas in YYYY-MM-DD format, one per month.",
+          "meter_read_day": "Short months use their last day when necessary.",
+          "updates": "The county publishes prices and heat content on a monthly schedule. Choose manual to skip scheduled downloads. A forced update still runs.",
+          "rates_end": "Use the 8th of the month after the last covered month.",
+          "download_gas": "Preview the selected month’s published values before saving. For a new date, looks up the current month."
+        }
+      },
+      "tariff": {
+        "title": "Prices and fees",
+        "description": "Enter {currency} per {unit} for usage and {currency} per cycle for the service fee. Usage prices change on the effective date. Service and demand charges use the rate at the start of each billing cycle.",
+        "data": {
+          "start": "Effective date",
+          "service_fee": "Service fee",
+          "tax_percent": "Tax (%)",
+          "off_peak": "Off-peak price",
+          "on_peak": "On-peak price",
+          "demand": "Demand charge per kW",
+          "export_credit": "Credit per exported kWh",
+          "peak_start": "Peak hours start",
+          "peak_end": "Peak hours end (exclusive)",
+          "weekdays": "Peak days",
+          "first_month": "First peak month",
+          "last_month": "Last peak month (inclusive)",
+          "flat": "Off-season flat price",
+          "first": "First tier size",
+          "second": "Second tier size (additional)",
+          "tier_1": "Peak season price for tier 1",
+          "tier_2": "Peak season price for tier 2",
+          "tier_3": "Peak season price for tier 3",
+          "price": "Gas price per therm",
+          "heat_content": "Heat content (therms per CCF)",
+          "elevation_factor": "Elevation factor",
+          "fixed_price": "Fixed commodity price",
+          "variable_price": "Variable commodity price",
+          "remove_rate": "Remove this effective date"
+        },
+        "data_description": {
+          "tax_percent": "Enter 7.6875 for a 7.6875% tax.",
+          "demand": "Applied once to the highest hourly average. Enter 0 to disable.",
+          "export_credit": "Only applies when an hourly reading is negative.",
+          "peak_end": "An earlier end time makes the window run past midnight. For a flat rate, use the same price for both periods.",
+          "first": "Enter 0 for one tier. DPU tier sizes use gallons.",
+          "second": "Enter 0 for an unlimited second tier.",
+          "first_month": "Choose January through December for year-round peak pricing.",
+          "price": "DPU gas prices take effect on the 8th.",
+          "remove_rate": "Removing a date extends the previous rate and may change historical costs."
+        }
+      },
+      "review": {
+        "title": "Review rate changes",
+        "description": "**{mode}**\n\n{change}.\n\n{summary}\n\nPricing begins {start}. The usual read day is {day}.\n\n{scope} Home Assistant will recalculate affected costs when you submit."
+      }
+    },
+    "error": {
+      "invalid_url": "Enter an HTTP(S) portal URL without credentials, a query, or a fragment.",
+      "invalid_auth": "The portal rejected these credentials.",
+      "cannot_connect": "Could not retrieve the selected meter. Check the portal, account, meter number, and utility type.",
+      "already_configured": "This meter is already configured.",
+      "identity_change": "Add a separate meter entry to change the portal, account, meter number, or units. This protects recorded statistics.",
+      "dpu_unit": "Los Alamos DPU requires USD and a meter in kWh, MWh, CCF for gas, or gallons for water.",
+      "profile": "Could not read the stored rate schedule. Check its dates and fields before continuing.",
+      "invalid_rate": "Enter finite, nonnegative prices and a tax between 0 and 100 percent.",
+      "invalid_dates": "Use comma-separated YYYY-MM-DD dates with at most one exception per month.",
+      "invalid_factor": "Enter positive heat content and elevation factors.",
+      "invalid_hours": "Select at least one peak day and different start and end hours.",
+      "last_rate": "Keep at least one effective rate.",
+      "duplicate": "That effective date already exists. Select it from the schedule to correct it.",
+      "coverage": "The earliest rate must cover the first date being priced.",
+      "gas_date": "DPU gas windows begin on the 8th.",
+      "gas_end": "Gas coverage must end on the 8th after the last rate.",
+      "gas_gap": "Each month through the end of gas coverage needs a rate.",
+      "write_failed": "The rate profile could not be saved. Check Home Assistant file permissions.",
+      "county_unavailable": "Could not verify this month’s county schedule. Retry later or turn off lookup and enter the rate manually."
+    },
+    "abort": {
+      "stale": "The shared rate schedule changed while you were editing. Reopen Rate configuration to review the latest values."
     }
   }
 }

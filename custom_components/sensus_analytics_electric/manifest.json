@@ -1,7 +1,7 @@
 {
   "domain": "sensus_analytics_electric",
   "name": "Sensus Analytics Utilities",
-  "version": "0.2.3",
+  "version": "0.2.8",
   "documentation": "https://github.com/marlinofdoom/HomeAssistant_SA_electric",
   "issue_tracker": "https://github.com/marlinofdoom/HomeAssistant_SA_electric/issues",
   "dependencies": [
@@ -10,7 +10,7 @@
   "codeowners": [
     "@marlinofdoom"
   ],
-  "requirements": [],
+  "requirements": ["pypdf==7.3.1"],
   "iot_class": "cloud_polling",
   "config_flow": true,
   "integration_type": "hub"

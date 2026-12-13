@@ -52,6 +52,7 @@ class StatisticsImporter:
         self.history_task = None
         self.fingerprint = None
         self.provisional_fingerprint = None
+        self.costs = None
         self.source = "sensus_analytics" if data["utility"] == "water" and data.get("legacy_entry_id") else DOMAIN
         self.statistic_id = f"{self.source}:{slugify(str(data['account_number']))}_{slugify(str(data['meter_number']))}_{data['utility']}_{slugify(data['unit_type'])}"
 
@@ -67,12 +68,15 @@ class StatisticsImporter:
         """Serialize automatic and manual imports for the meter."""
         async with self.lock:
             try:
-                return await self._import(start_date)
+                count = await self._import(start_date)
             except SensusAnalyticsApiClientError:
                 LOGGER.warning("Sensus hourly import incomplete; will retry without writing partial history")
                 if start_date is not None:
                     raise
-                return 0
+                count = 0
+            if self.costs is not None:
+                await self.costs.async_refresh(get_instance(self.hass), bool(count))
+            return count
 
     async def _import(self, start_date):
         data = self.entry.runtime_data.coordinator.data or {}
@@ -183,6 +187,8 @@ class StatisticsImporter:
                 last_start = dt_util.utc_from_timestamp(latest[-1]["start"]) if latest else None
                 last_sum = (latest[-1].get("sum") or 0) if latest else 0
                 await self._write_usage(recorder, recovered, last_start, last_sum)
+                if self.costs is not None:
+                    await self.costs.async_refresh(recorder, True)
             remaining = {
                 day: len(hours - recovered.keys()) for day, hours in missing.items() if hours - recovered.keys()
             }

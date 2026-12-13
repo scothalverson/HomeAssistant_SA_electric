@@ -7,6 +7,16 @@ reload_data:
       selector:
         config_entry:
           integration: sensus_analytics_electric
+update_dpu_gas_rates:
+  name: Update Los Alamos DPU gas rates
+  description: Add the published residential rate and heat content to the local DPU gas schedule.
+  fields:
+    force:
+      name: Check the published schedule again
+      description: Download the official schedule even when the current rate period is already covered.
+      default: false
+      selector:
+        boolean:
 import_history:
   name: Import hourly history
   description: Import actual hourly utility usage from a past date within three years. Results appear in a notification.

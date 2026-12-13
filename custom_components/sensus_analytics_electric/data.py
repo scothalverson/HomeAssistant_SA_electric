@@ -36,3 +36,8 @@ class RuntimeData:
     coordinator: Any
     statistics: Any = None
     health: Any = None
+
+
+def pricing_mode(data):
+    """Preserve pricing for entries created before the rate editor."""
+    return data.get("pricing_mode", "dpu" if data.get("dpu_tariffs") else "simple")

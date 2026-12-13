@@ -1,14 +1,18 @@
 """Set up electric, gas and water Sensus utility meters."""
 
 import asyncio
+from zoneinfo import ZoneInfo
 
 import aiohttp
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.util.json import load_json
 
 from .api import SensusAnalyticsApiClient
-from .const import DOMAIN
+from .const import DOMAIN, LOGGER
 from .coordinator import SensusAnalyticsDataUpdateCoordinator
-from .data import RuntimeData, settings
+from .data import RuntimeData, pricing_mode, settings
+from .dpu import RATE_FILE, DpuCostImporter, DpuTariffs
 from .health import DataHealthCoordinator
 from .migration import async_migrate_legacy
 from .services import async_setup_services
@@ -29,6 +33,18 @@ async def async_setup_entry(hass, entry):
     await async_migrate_legacy(hass, entry)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     importer = entry.runtime_data.statistics = StatisticsImporter(hass, entry)
+    mode = pricing_mode(importer.settings)
+    if mode != "simple":
+        try:
+            if mode == "advanced":
+                tariffs = DpuTariffs(
+                    importer.settings["advanced_profile"], advanced=True, zone=ZoneInfo(hass.config.time_zone)
+                )
+            else:
+                tariffs = DpuTariffs(await hass.async_add_executor_job(load_json, hass.config.path(RATE_FILE)))
+            importer.costs = DpuCostImporter(importer, tariffs)
+        except (HomeAssistantError, KeyError, TypeError, ValueError) as err:
+            LOGGER.error("Could not configure %s costs: %s", mode, err)
     health = entry.runtime_data.health = DataHealthCoordinator(hass, entry, coordinator, importer)
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
