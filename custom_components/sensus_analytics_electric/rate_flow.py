@@ -19,27 +19,31 @@ from .data import pricing_mode
 from .dpu import RATE_FILE, ZONE, DpuTariffs, cycle_start, schedule
 from .dpu_gas_schedule import async_download_schedule, effective_date, next_rate_date, profile_lock, read_pdf_rates
 
+METERS = {"electric": "Electricity", "gas": "Natural gas", "water": "Water"}
 MODES = {"simple": "Simple", "advanced": "Advanced", "dpu": "Los Alamos DPU"}
 GAS_UPDATES = {
-    "external": "Use an existing Home Assistant automation",
-    "automatic": "Check daily at 8:15 AM",
-    "manual": "Manual rates only",
+    "external": "Existing automation",
+    "automatic": "Daily at 8:15 AM",
+    "manual": "Manual only",
 }
 WEEKDAYS = {
     str(i): day for i, day in enumerate(("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"))
 }
 MONTHS = {str(i): date(2000, i, 1).strftime("%B") for i in range(1, 13)}
 DATE = selector.DateSelector()
-NUMBER = selector.NumberSelector({"mode": "box", "min": 0, "step": "any"})
 
 
-def choices(items, multiple=False):
+def amount(unit):
+    return selector.NumberSelector({"mode": "box", "min": 0, "step": "any", "unit_of_measurement": unit})
+
+
+def choices(items, multiple=False, *, mode="dropdown"):
     return selector.SelectSelector(
-        {"options": [{"value": k, "label": v} for k, v in items.items()], "multiple": multiple, "mode": "dropdown"}
+        {"options": [{"value": k, "label": v} for k, v in items.items()], "multiple": multiple, "mode": mode}
     )
 
 
-def simple_schema(data):
+def simple_schema(data, currency):
     utility = data["utility"]
     fields = {
         "electric": {"electric_commodity_price": 0, "electric_solar_credit_price": 0, "electric_service_fee": 0},
@@ -58,7 +62,18 @@ def simple_schema(data):
             "tier3_price": 0,
         },
     }[utility]
-    return vol.Schema({vol.Required(k, default=data.get(k, v)): NUMBER for k, v in fields.items()})
+    unit = data["unit_type"]
+
+    def suffix(key):
+        if key.endswith("service_fee"):
+            return currency
+        if key.endswith("_gallons"):
+            return unit
+        if key == "gas_heat_content_factor":
+            return "therm/CCF"
+        return f"{currency}/{unit}"
+
+    return vol.Schema({vol.Required(k, default=data.get(k, v)): amount(suffix(k)) for k, v in fields.items()})
 
 
 def preset(today):
@@ -86,20 +101,32 @@ def preset(today):
     }
 
 
-def rate_schema(utility, dpu, row, allow_delete):
+def price_unit(utility, dpu, meter_unit):
+    if utility == "electric":
+        return "kWh"
+    if dpu:
+        return "therm" if utility == "gas" else "1,000 gal"
+    return meter_unit
+
+
+def rate_schema(utility, dpu, row, allow_delete, *, currency="USD", meter_unit="gal"):
     """The same fields are used for creating a rate and correcting an existing one."""
     fields = {vol.Required("start", default=row["start"]): DATE}
 
-    def number(key, default=0):
-        if default is None and key not in row:
-            fields[vol.Required(key)] = NUMBER
-        else:
-            fields[vol.Required(key, default=row.get(key, default))] = NUMBER
+    unit = price_unit(utility, dpu, meter_unit)
 
-    number("service_fee")
-    number("tax_percent", round(row.get("tax", 0) * 100, 8))
+    def number(key, default=0, suffix=None):
+        field = amount(suffix if suffix is not None else f"{currency}/{unit}")
+        if default is None and key not in row:
+            fields[vol.Required(key)] = field
+        else:
+            fields[vol.Required(key, default=row.get(key, default))] = field
+
+    number("service_fee", suffix=currency)
+    number("tax_percent", round(row.get("tax", 0) * 100, 8), "%")
     if utility == "electric":
-        for key in ("off_peak", "on_peak", "demand", "export_credit"):
+        number("demand", suffix=f"{currency}/kW")
+        for key in ("off_peak", "on_peak", "export_credit"):
             number(key)
         for key, default in (("peak_start", 17), ("peak_end", 23)):
             fields[vol.Required(key, default=str(row.get(key, default)))] = choices(
@@ -108,14 +135,14 @@ def rate_schema(utility, dpu, row, allow_delete):
         fields[vol.Required("weekdays", default=row.get("weekdays", list(WEEKDAYS)))] = choices(WEEKDAYS, True)
     elif utility == "water":
         number("flat")
-        number("first", 9000 if dpu else 0)
-        number("second", 6000 if dpu else 0)
+        number("first", 9000 if dpu else 0, meter_unit)
+        number("second", 6000 if dpu else 0, meter_unit)
         for i, price in enumerate(row.get("peak", [0, 0, 0]), 1):
             number("tier_" + str(i), price)
     elif dpu:
         number("price", None)
-        number("heat_content", None)
-        number("elevation_factor", 1)
+        number("heat_content", None, "therm/CCF")
+        number("elevation_factor", 1, "×")
     else:
         number("fixed_price")
         number("variable_price")
@@ -203,21 +230,43 @@ async def save_profile(hass, previous, profile):
             hass.config_entries.async_schedule_reload(entry.entry_id)
 
 
-def rate_summary(row):
+def rate_summary(row, currency, unit, meter_unit):
+    """Keep units and time windows visible on the final confirmation screen."""
     if row.get("remove_rate"):
-        return "Earlier rates will apply until the next effective date."
+        return "The remaining dates will determine prices for this period."
+    lines = [f"Service fee {row['service_fee']} {currency} per cycle · Tax {row['tax_percent']}%"]
     if "on_peak" in row:
-        price = (
-            f"Off-peak {row['off_peak']:g} · Peak {row['on_peak']:g} from {row['peak_start']}:00 to {row['peak_end']}:00 · "
-            f"Demand {row['demand']:g} per kW · Export credit {row['export_credit']:g}"
+        days = (
+            "Every day"
+            if set(row["weekdays"]) == WEEKDAYS.keys()
+            else ", ".join(name[:3] for key, name in WEEKDAYS.items() if key in row["weekdays"])
+        )
+        lines.extend(
+            [
+                f"Off-peak {row['off_peak']} · Peak {row['on_peak']} {currency}/kWh",
+                f"{days} from {int(row['peak_start']):02d}:00 until {int(row['peak_end']):02d}:00",
+                f"Demand {row['demand']} {currency}/kW · Export credit {row['export_credit']} {currency}/kWh",
+            ]
         )
     elif "flat" in row:
-        price = f"Off-season {row['flat']:g} · Tier prices {row['tier_1']:g}, {row['tier_2']:g}, {row['tier_3']:g}"
+        lines.append(f"Off-season {row['flat']} {currency}/{unit}")
+        for i, width in enumerate((row["first"], row["second"], 0), 1):
+            size = f"{width} {meter_unit}" if width else "unlimited"
+            lines.append(f"Tier {i} ({size}) at {row[f'tier_{i}']} {currency}/{unit}")
+            if not width:
+                break
     elif "heat_content" in row:
-        price = f"Gas {row['price']:g} per therm · Heat content {row['heat_content']:g} · Elevation factor {row['elevation_factor']:g}"
+        lines.extend(
+            [
+                f"Gas {row['price']} {currency}/therm",
+                f"Heat content {row['heat_content']} therm/CCF · Elevation factor {row['elevation_factor']}",
+            ]
+        )
     else:
-        price = f"Fixed {row['fixed_price']:g} · Variable {row['variable_price']:g}"
-    return f"{price}\n\nService fee {row['service_fee']:g} · Tax {row['tax_percent']:g}%"
+        lines.append(f"Fixed {row['fixed_price']} + variable {row['variable_price']} {currency}/{unit}")
+    if "first_month" in row:
+        lines.append(f"Peak season runs from {MONTHS[row['first_month']]} through {MONTHS[row['last_month']]}.")
+    return "\n\n".join(lines)
 
 
 class RateFlow:
@@ -256,9 +305,12 @@ class RateFlow:
                     errors["base"] = "profile"
         return self.async_show_form(
             step_id="rates",
+            description_placeholders={"utility": METERS[self._data["utility"]]},
             errors=errors,
             last_step=False,
-            data_schema=vol.Schema({vol.Required("pricing_mode", default=pricing_mode(self._data)): choices(MODES)}),
+            data_schema=vol.Schema(
+                {vol.Required("pricing_mode", default=pricing_mode(self._data)): choices(MODES, mode="list")}
+            ),
         )
 
     async def async_step_simple(self, user_input=None):
@@ -271,7 +323,9 @@ class RateFlow:
         return self.async_show_form(
             step_id="simple",
             last_step=True,
-            data_schema=self.add_suggested_values_to_schema(simple_schema(self._data), user_input),
+            data_schema=self.add_suggested_values_to_schema(
+                simple_schema(self._data, self.hass.config.currency), user_input
+            ),
             errors=errors,
             description_placeholders={"unit": self._data["unit_type"], "currency": self.hass.config.currency},
         )
@@ -297,7 +351,7 @@ class RateFlow:
             vol.Required("period", default=current): choices(dates),
             vol.Required("start_date", default=profile["start_date"]): DATE,
             vol.Required("meter_read_day", default=str(profile["meter_read_day"])): choices(
-                {str(day): str(day) for day in ((1, 8, 15, 22) if self._dpu else range(1, 32))}
+                {str(day): f"Day {day} of each month" for day in ((1, 8, 15, 22) if self._dpu else range(1, 32))}
             ),
             vol.Optional("actual_read_dates", default=", ".join(profile.get("actual_read_dates", []))): str,
         }
@@ -305,7 +359,9 @@ class RateFlow:
             fields[vol.Required("clear_dates", default=False)] = bool
         if gas:
             section = profile["gas"]
-            fields[vol.Required("updates", default=section.get("updates", "external"))] = choices(GAS_UPDATES)
+            fields[vol.Required("updates", default=section.get("updates", "external"))] = choices(
+                GAS_UPDATES, mode="list"
+            )
             fields[
                 vol.Required(
                     "rates_end",
@@ -361,7 +417,14 @@ class RateFlow:
                         else (today if rows else user_input["start_date"])
                     )
                 row.update(published)
-                self._schema = rate_schema(self._utility, self._dpu, row, len(rows) > 1 and self._selected != "new")
+                self._schema = rate_schema(
+                    self._utility,
+                    self._dpu,
+                    row,
+                    len(rows) > 1 and self._selected != "new",
+                    currency=self.hass.config.currency,
+                    meter_unit=self._data["unit_type"],
+                )
                 return await self.async_step_tariff()
         return self.async_show_form(
             step_id="schedule",
@@ -369,7 +432,11 @@ class RateFlow:
             last_step=False,
             data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), user_input),
             description_placeholders={
-                "scope": "Shared by all Los Alamos DPU meters" if self._dpu else "Only this meter"
+                "utility": METERS[self._utility],
+                "mode": MODES[self._mode],
+                "scope": "All DPU meters share these billing dates. Prices apply to this utility."
+                if self._dpu
+                else "These dates and prices apply only to this meter.",
             },
         )
 
@@ -383,17 +450,35 @@ class RateFlow:
                 errors["base"] = str(err) if str(err).isidentifier() else "profile"
             else:
                 action = "Remove" if user_input.get("remove_rate") else ("Add" if self._selected == "new" else "Edit")
-                self._summary = rate_summary(user_input)
-                self._change = f"{action} {self._utility} rates effective {self._selected if action == 'Remove' else user_input['start']}"
+                meter_unit = self._data["unit_type"]
+                self._summary = rate_summary(
+                    user_input, self.hass.config.currency, price_unit(self._utility, self._dpu, meter_unit), meter_unit
+                )
+                if self._dpu and self._utility == "gas":
+                    gas = self._updated["gas"]
+                    self._summary += (
+                        f"\n\nGas updates · {GAS_UPDATES[gas['updates']]} · Coverage ends before {gas['rates_end']}."
+                    )
+                self._change = f"{action} {METERS[self._utility].lower()} rates effective {self._selected if action == 'Remove' else user_input['start']}"
                 return await self.async_step_review()
-        unit = "kWh" if self._utility == "electric" else self._data["unit_type"]
-        if self._dpu and self._utility != "electric":
-            unit = "therm" if self._utility == "gas" else "1,000 gallons"
+        unit = price_unit(self._utility, self._dpu, self._data["unit_type"])
         return self.async_show_form(
             step_id="tariff",
             errors=errors,
             last_step=False,
-            description_placeholders={"unit": unit, "currency": self.hass.config.currency},
+            description_placeholders={
+                "unit": unit,
+                "currency": self.hass.config.currency,
+                "utility": METERS[self._utility],
+                "zone": "Mountain time" if self._dpu else self.hass.config.time_zone,
+                "timing": (
+                    "Service and demand fees use the rate at the start of the cycle."
+                    if self._utility == "electric"
+                    else "Gas prices start on the 8th. The service fee uses the rate at the start of the cycle."
+                    if self._utility == "gas" and self._dpu
+                    else "The service fee uses the rate at the start of the cycle."
+                ),
+            },
             data_schema=self.add_suggested_values_to_schema(self._schema, user_input),
         )
 
@@ -425,6 +510,7 @@ class RateFlow:
                 "mode": MODES[self._mode],
                 "summary": self._summary,
                 "scope": "This changes the shared DPU schedule." if self._dpu else "This changes one meter.",
+                "exceptions": ", ".join(self._updated["actual_read_dates"]) or "None",
                 "day": str(self._updated["meter_read_day"]),
                 "start": self._updated["start_date"],
             },

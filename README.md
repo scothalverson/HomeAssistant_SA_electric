@@ -14,7 +14,7 @@ For managed updates, open **Settings → Marketplace → Custom repositories** a
 
 1. Back up Home Assistant and the installed integration files. Keep the old gas/water component folders installed for rollback.
 2. Install this component over the electric component and restart. Electric entity IDs and unique IDs stay unchanged.
-3. Add this integration again, choose **Replace an installed gas or water integration**, and select the old gas entry. Review its imported credentials, meter, units, and tariffs, then submit.
+3. Add this integration again, choose **Replace a gas or water integration**, and select the old gas entry. Review its imported credentials, meter, units, and tariffs, then submit.
 4. Repeat for water. Options override the old config data during import.
 5. Verify readings, dashboards, automations, and Energy statistics before removing any old software.
 
@@ -51,7 +51,11 @@ Credentials stay in Home Assistant config entries and are never logged. Each ent
 
 ## Set prices in Home Assistant
 
-Open **Settings → Devices & services → Sensus Analytics Utilities** and select **Configure → Rate configuration** on the meter you want to edit. New meters also offer a pricing mode during setup. Login, polling and alert settings are available separately.
+Open **Settings → Devices & services → Sensus Analytics Utilities** and select **Configure** on the meter you want to edit. The first screen shows the utility, unit and current pricing plan. Choose one of the following options and tap **Next**.
+
+- **Rates and billing** lets you choose a pricing plan, edit prices and check the billing calendar. New meters also offer a pricing plan during setup.
+- **Data updates and alerts** sets the summary refresh interval, daily deadline and reading age limit.
+- **Meter and sign-in** shows the portal and the last four characters of the account and meter numbers. Leave the password blank to keep the saved one.
 
 | Mode | Where prices apply | Available settings |
 | --- | --- | --- |
