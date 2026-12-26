@@ -32,6 +32,10 @@ In Simple mode, electric charges use commodity price, export credit for negative
 
 ## Delayed readings and Energy
 
+If Sensus reports no meter summary for a recognized account, existing meters can still import hourly readings. The integration checks the meter ID in the hourly response and retries the summary on each normal poll. **Data Health** shows `hourly_only` when this fallback is active and all expected historical hours are present. If there are gaps, the sensor reports them and keeps the `hourly_only` attribute set to true.
+
+During a summary outage, hourly usage, demand and scheduled cost estimates can keep updating. Daily usage comes from consecutive reported hours starting at local midnight. Water can show this daily estimate while its Energy statistics still wait until the following day. The odometer, meter read timestamps, portal billing usage and Simple mode billing estimate stay unknown until Sensus restores the summary. Setup of a new meter still requires a working summary.
+
 Electricity and gas can appear in Energy on the same day. The integration imports completed hours when Sensus has reported usage, skips the current hour and unpublished zero placeholders, and applies corrections when Sensus updates the previous day's data. Those same-day readings are provisional. Water continues to use readings published after the day ends. The legacy “last hour” sensors still report the current local hour **yesterday**. Use the imported hourly statistics to chart usage at the time it occurred.
 
 After a successful refresh, a background importer writes actual hourly usage with original UTC timestamps. The initial import backfills 30 days before the newest published day. Later imports fill gaps and rewrite the newest published day, merging corrections with previously recorded hours so omissions from the portal do not reset the running sum. Repeated local hours on DST transitions stay distinct. Requests are throttled, runs are serialized, and a failed history fetch writes no partial range. Unchanged hourly data is skipped after a successful import.

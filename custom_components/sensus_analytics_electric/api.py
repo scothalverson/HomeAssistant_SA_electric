@@ -17,6 +17,10 @@ class AuthenticationError(SensusAnalyticsApiClientError):
     """The portal rejected the supplied credentials."""
 
 
+class MeterSummaryUnavailable(SensusAnalyticsApiClientError):
+    """The portal recognizes the account but has no meter summary."""
+
+
 class SensusAnalyticsApiClient:
     """One isolated cookie session per configured meter."""
 
@@ -97,13 +101,18 @@ class SensusAnalyticsApiClient:
             f"{self.utility}/widget/byPage",
             json={"group": "meters", "accountNumber": account_number, "deviceId": meter_number},
         )
-        devices = [
-            d
-            for w in payload.get("widgetList", [])
-            if isinstance(w, dict) and isinstance(w.get("data"), dict)
-            for d in w["data"].get("devices", [])
-            if isinstance(d, dict)
+        widgets = [
+            w["data"] for w in payload.get("widgetList", []) if isinstance(w, dict) and isinstance(w.get("data"), dict)
         ]
+        if (
+            payload.get("operationSuccess") is True
+            and len(widgets) == 1
+            and widgets[0].get("nodata") is True
+            and not widgets[0].get("devices")
+            and str(widgets[0].get("accountNumber")) == str(account_number)
+        ):
+            raise MeterSummaryUnavailable("Portal returned an empty meter summary")
+        devices = [d for widget in widgets for d in widget.get("devices") or [] if isinstance(d, dict)]
         matching = [d for d in devices if str(d.get("meterId")) == str(meter_number)]
         if matching:
             data = dict(matching[0])
@@ -123,7 +132,7 @@ class SensusAnalyticsApiClient:
             LOGGER.debug("Hourly data unavailable for %s meter", self.utility)
         return data
 
-    async def async_get_hourly_data(self, *, account_number, meter_number, target_date):
+    async def async_get_hourly_data(self, *, account_number, meter_number, target_date, require_meter_id=False):
         """Fetch one local day's actual hourly readings, including DST days."""
         start = datetime.combine(target_date.date(), time.min, tzinfo=target_date.tzinfo)
         end = datetime.combine(target_date.date(), time.max, tzinfo=target_date.tzinfo)
@@ -139,6 +148,9 @@ class SensusAnalyticsApiClient:
                 "weather": "1",
             },
         )
+        data = payload.get("data")
+        if require_meter_id and (not isinstance(data, dict) or str(data.get("deviceId")) != str(meter_number)):
+            raise SensusAnalyticsApiClientError("Hourly data did not confirm the requested meter")
         return self.parse_hourly(payload)
 
     def parse_hourly(self, payload):

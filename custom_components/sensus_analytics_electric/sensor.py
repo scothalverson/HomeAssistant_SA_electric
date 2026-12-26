@@ -352,7 +352,7 @@ class SensusDataHealthSensor(CoordinatorEntity, SensorEntity):
     """Show which recent days have usable archived readings."""
 
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["complete", "overdue", "incomplete", "overdue_and_incomplete", "unknown"]
+    _attr_options = ["complete", "hourly_only", "overdue", "incomplete", "overdue_and_incomplete", "unknown"]
 
     def __init__(self, entry):
         super().__init__(entry.runtime_data.health)

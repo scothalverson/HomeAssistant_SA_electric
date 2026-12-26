@@ -75,12 +75,15 @@ class DataHealthCoordinator(DataUpdateCoordinator):
             status = "overdue"
         elif missing:
             status = "incomplete"
+        elif (self.summary.data or {}).get("hourly_only"):
+            status = "hourly_only"
         elif last_read is None:
             status = "unknown"
         else:
             status = "complete"
         return {
             "status": status,
+            "hourly_only": bool((self.summary.data or {}).get("hourly_only")),
             "complete_dates": complete,
             "missing_hours_by_date": missing,
             "last_meter_read": last_read.isoformat() if last_read else None,

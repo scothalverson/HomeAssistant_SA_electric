@@ -6,12 +6,12 @@ from zoneinfo import ZoneInfo
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import AuthenticationError, SensusAnalyticsApiClientError
+from .api import AuthenticationError, MeterSummaryUnavailable, SensusAnalyticsApiClientError
 from .const import DOMAIN, LOGGER
 from .coverage import day_hours
 from .data import settings
 from .sensor import timestamp
-from .units import as_float
+from .units import as_float, normalized_unit
 
 HOUR = timedelta(hours=1)
 HOURLY_RETRY = timedelta(minutes=15)
@@ -44,6 +44,10 @@ class SensusAnalyticsDataUpdateCoordinator(DataUpdateCoordinator):
             data = await self.client.async_get_data(**meter)
         except AuthenticationError as err:
             raise ConfigEntryAuthFailed("Portal credentials rejected") from err
+        except MeterSummaryUnavailable:
+            # Only existing entries can use this path. Setup still validates the summary.
+            data = {"hourly_only": True}
+            meter["require_meter_id"] = True
         except SensusAnalyticsApiClientError as err:
             raise UpdateFailed(str(err)) from err
         now = datetime.now(UTC)
@@ -55,9 +59,14 @@ class SensusAnalyticsDataUpdateCoordinator(DataUpdateCoordinator):
             self._next_hourly_poll = now + HOURLY_RETRY
             try:
                 rows = await self.client.async_get_hourly_data(**meter, target_date=target)
+            except AuthenticationError as err:
+                raise ConfigEntryAuthFailed("Portal credentials rejected") from err
             except SensusAnalyticsApiClientError:
                 LOGGER.debug("Hourly data unavailable for %s meter", self.settings["utility"])
             else:
+                if data.get("hourly_only"):
+                    expected_hours = day_hours(day, local_now.tzinfo)
+                    rows = [row for row in rows if timestamp(row.get("timestamp")) in expected_hours]
                 if self._hourly_day != day:
                     if any(row.get("usage") is not None for row in rows):
                         self._hourly_day, self._hourly_rows = day, rows
@@ -75,10 +84,34 @@ class SensusAnalyticsDataUpdateCoordinator(DataUpdateCoordinator):
                         self._next_hourly_poll = now + HOUR
         data["hourly_usage_data"] = self._hourly_rows
         data["hourly_usage_day"] = self._hourly_day
-        if self.settings["utility"] in ("electric", "gas"):
+        same_day_import = self.settings["utility"] in ("electric", "gas")
+        if same_day_import or data.get("hourly_only"):
             await self._update_provisional(meter, now, local_now, timestamp(data.get("latestReadTime")))
+        if same_day_import:
             data["provisional_usage_data"] = list(self._provisional_rows.values())
+        if data.get("hourly_only"):
+            self._fill_from_hours(data, day, local_now)
         return data
+
+    def _fill_from_hours(self, data, yesterday, local_now):
+        """Use reported hours only. Never synthesize an odometer, read time or billing usage."""
+        current = self._provisional_rows
+        previous = self._hourly_rows if self._hourly_day == yesterday else []
+        if not current and not previous:
+            raise UpdateFailed("Meter summary empty and no recent hourly data available")
+        if not (self.data or {}).get("hourly_only"):
+            LOGGER.warning("Sensus %s summary empty, using hourly readings", self.settings["utility"])
+        rows = current.values() if current else previous
+        units = {normalized_unit(row.get("usage_unit")) for row in rows}
+        if len(units) != 1 or None in units:
+            return
+        data["usageUnit"] = units.pop()
+        if current:
+            # Today's trailing zero placeholders are excluded by _update_provisional.
+            through = max(current)
+            expected = {hour for hour in day_hours(local_now.date(), local_now.tzinfo) if hour <= through}
+            if expected == current.keys():
+                data["dailyUsage"] = sum(float(row["usage"]) for row in current.values())
 
     async def _update_provisional(self, meter, now, local_now, meter_read):
         """Cache today's completed hours with evidence that the portal has reported them."""
@@ -95,6 +128,8 @@ class SensusAnalyticsDataUpdateCoordinator(DataUpdateCoordinator):
             return
         try:
             rows = await self.client.async_get_hourly_data(**meter, target_date=local_now)
+        except AuthenticationError as err:
+            raise ConfigEntryAuthFailed("Portal credentials rejected") from err
         except SensusAnalyticsApiClientError:
             LOGGER.debug("Same-day hourly data unavailable for %s meter", self.settings["utility"])
             return
