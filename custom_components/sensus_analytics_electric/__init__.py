@@ -13,6 +13,7 @@ from .const import DOMAIN, LOGGER
 from .coordinator import SensusAnalyticsDataUpdateCoordinator
 from .data import RuntimeData, pricing_mode, settings
 from .dpu import RATE_FILE, DpuCostImporter, DpuTariffs
+from .forecast import Forecast, forecast_store
 from .health import DataHealthCoordinator
 from .migration import async_migrate_legacy
 from .services import async_setup_services
@@ -45,6 +46,8 @@ async def async_setup_entry(hass, entry):
             importer.costs = DpuCostImporter(importer, tariffs)
         except (HomeAssistantError, KeyError, TypeError, ValueError) as err:
             LOGGER.error("Could not configure %s costs: %s", mode, err)
+    if importer.settings.get("forecast", {}).get("source", "off") != "off":
+        importer.forecast = Forecast(importer)
     health = entry.runtime_data.health = DataHealthCoordinator(hass, entry, coordinator, importer)
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
@@ -55,6 +58,8 @@ async def async_setup_entry(hass, entry):
         if importer.task is not None:
             await asyncio.wait((importer.task,))
         await health.async_refresh()
+        if importer.forecast:
+            await importer.forecast.start()
 
     entry.async_create_background_task(hass, refresh_health_after_initial_import(), f"{DOMAIN} check data health")
     return True
@@ -69,3 +74,7 @@ async def async_unload_entry(hass, entry):
         hass.data[DOMAIN].pop(entry.entry_id, None)
         return True
     return False
+
+
+async def async_remove_entry(hass, entry):
+    await forecast_store(hass, entry).async_remove()

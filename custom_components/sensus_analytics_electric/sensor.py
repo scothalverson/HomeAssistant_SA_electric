@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .data import pricing_mode
 from .dpu import COST_UPDATED, HOUR, ZONE
+from .forecast import SIGNAL, ForecastSensor
 from .units import as_float, convert_usage, estimate_cost, normalized_unit
 
 FIELDS = {
@@ -89,6 +90,10 @@ async def async_setup_entry(hass, entry, async_add_entities):
     if coordinator.settings["utility"] == "electric" and entry.runtime_data.statistics.costs is not None:
         sensors.append(SensusBillingTotal(coordinator, entry))
         sensors.extend(SensusDemandSensor(coordinator, entry, description) for description in DEMAND_SENSORS)
+    if forecast := getattr(entry.runtime_data.statistics, "forecast", None):
+        sensors.append(ForecastSensor(forecast))
+        if forecast.settings["utility"] == "electric":
+            sensors.append(ForecastSensor(forecast, total=True))
     async_add_entities(sensors)
 
 
@@ -277,6 +282,32 @@ class SensusDemandSensor(CoordinatorEntity, SensorEntity):
         return attrs
 
 
+def bill_projection(meters, zone, today):
+    """Select only explicitly promoted forecasts matching the live billing cycle."""
+    standard = [meter.projected_billing for meter in meters]
+    selected = standard.copy()
+    promoted = []
+    for index, meter in enumerate(meters):
+        forecast = getattr(getattr(meter, "importer", None), "forecast", None)
+        result = forecast.result if forecast else {}
+        if (
+            result.get("mode") == "primary"
+            and result.get("bill") is not None
+            and result.get("as_of") == str(today)
+            and result.get("period_start") == str(meter.billing_start.astimezone(zone).date())
+            and result.get("period_end") == str(meter.billing_end.astimezone(zone).date() - timedelta(days=1))
+        ):
+            selected[index] = result["bill"]
+            promoted.append(meter.utility)
+    attrs = {}
+    if None not in standard:
+        attrs["standard_projected_billing_cost"] = round(sum(standard), 2)
+    if None not in selected:
+        attrs["projected_billing_cost"] = round(sum(selected), 2)
+        attrs["weather_projected_utilities"] = sorted(promoted)
+    return attrs
+
+
 class SensusBillingTotal(CoordinatorEntity, SensorEntity):
     """The combined electricity, gas and water cost for one DPU account."""
 
@@ -288,6 +319,7 @@ class SensusBillingTotal(CoordinatorEntity, SensorEntity):
 
     def __init__(self, coordinator, entry):
         super().__init__(coordinator)
+        self.portal = coordinator.settings.get("base_url")
         self.account = str(coordinator.settings["account_number"])
         self.mode = pricing_mode(coordinator.settings)
         self.zone = ZoneInfo(coordinator.hass.config.time_zone) if self.mode == "advanced" else ZONE
@@ -299,6 +331,7 @@ class SensusBillingTotal(CoordinatorEntity, SensorEntity):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         self.async_on_remove(async_dispatcher_connect(self.hass, COST_UPDATED, self._cost_updated))
+        self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL, self.async_write_ha_state))
 
     @callback
     def _cost_updated(self, account):
@@ -311,6 +344,7 @@ class SensusBillingTotal(CoordinatorEntity, SensorEntity):
             importer = entry.runtime_data.statistics
             if (
                 importer.costs is not None
+                and importer.settings.get("base_url") == self.portal
                 and str(importer.settings["account_number"]) == self.account
                 and pricing_mode(importer.settings) == self.mode
             ):
@@ -347,8 +381,7 @@ class SensusBillingTotal(CoordinatorEntity, SensorEntity):
             end = meters[0].billing_end
             if end is not None and all(meter.billing_end == end for meter in meters):
                 attributes["billing_period_end"] = end.astimezone(self.zone).date().isoformat()
-                if all(meter.projected_billing is not None for meter in meters):
-                    attributes["projected_billing_cost"] = round(sum(meter.projected_billing for meter in meters), 2)
+                attributes.update(bill_projection(meters, self.zone, datetime.now(self.zone).date()))
         return attributes
 
 

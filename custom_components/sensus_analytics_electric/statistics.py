@@ -55,6 +55,7 @@ class StatisticsImporter:
         self.fingerprint = None
         self.provisional_fingerprint = None
         self.costs = None
+        self.forecast = None
         self.next_retry = {}
         self.source = "sensus_analytics" if data["utility"] == "water" and data.get("legacy_entry_id") else DOMAIN
         self.statistic_id = f"{self.source}:{slugify(str(data['account_number']))}_{slugify(str(data['meter_number']))}_{data['utility']}_{slugify(data['unit_type'])}"

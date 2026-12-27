@@ -74,16 +74,28 @@ def portal_cycle_start(readings, today, zone, summary, settings):
     return None
 
 
-def recent_costs(hourly, today, zone=ZONE):
+@dataclass(frozen=True, slots=True)
+class HourCharges:
+    """Tax-inclusive components at the time of pricing, before rounding."""
+
+    usage: float
+    service: float
+    demand: float
+
+
+def recent_costs(hourly: dict[datetime, HourCharges], today, zone=ZONE):
     """Summarize completed local days and keep missing hours visible."""
     result = {}
     expected = set()
     for offset in range(1, 8):
         expected.update(day_hours(today - timedelta(days=offset), zone))
         if offset in (1, 7):
-            reported = expected & hourly.keys()
+            reported = [hourly[h] for h in sorted(expected & hourly.keys())]
             result["yesterday" if offset == 1 else "last_week"] = {
-                "cost": round(sum(hourly[hour] for hour in sorted(reported)), 2) if reported else None,
+                "cost": round(sum(row.usage for row in reported), 2) if reported else None,
+                "service_fee": round(sum(row.service for row in reported), 2) if reported else None,
+                "demand_charge": round(sum(row.demand for row in reported), 2) if reported else None,
+                "total": round(sum(row.usage + row.service + row.demand for row in reported), 2) if reported else None,
                 "hours_reported": len(reported),
                 "hours_expected": len(expected),
             }
@@ -196,7 +208,7 @@ class DpuTariffs:
         # A mid-cycle price change must not reprice an earlier peak or add a second fee.
         return self.rate_on(utility, max(cycle, self.start))
 
-    def calculate(self, utility, unit, readings, today):
+    def calculate(self, utility, unit, readings, today, *, breakdown=None):
         """Price hours using effective rates and one service and demand fee per cycle."""
         active_cycle = cycle_start(today, self.read_day, self.overrides)
         hourly = {}
@@ -247,6 +259,9 @@ class DpuTariffs:
             fixed = (demand_fee + service_fee) * (1 + fixed_rate["tax"])
             variable = commodity * (1 + rate["tax"])
             hourly[start] = variable + fixed
+            if breakdown is not None:
+                multiplier = 1 + fixed_rate["tax"]
+                breakdown[start] = HourCharges(variable, service_fee * multiplier, demand_fee * multiplier)
             if period_start == active_cycle:
                 billing = (billing or 0) + hourly[start]
                 billing_fixed += fixed
@@ -302,7 +317,10 @@ class DpuCostImporter:
             if (hour := dt_util.utc_from_timestamp(row["start"])) + HOUR <= now and row.get("state") is not None
         }
         try:
-            hourly, daily, billing, fixed = self.tariffs.calculate(self.utility, self.unit, readings, today)
+            breakdown = {}
+            hourly, daily, billing, fixed = self.tariffs.calculate(
+                self.utility, self.unit, readings, today, breakdown=breakdown
+            )
         except (KeyError, TypeError, ValueError) as err:
             LOGGER.error("Invalid %s DPU rate configuration: %s", self.utility, err)
             return
@@ -354,6 +372,6 @@ class DpuCostImporter:
         hours_reported = sum(self.billing_start <= hour < self.billing_end for hour in hourly)
         hours_expected = (self.billing_end - self.billing_start) // HOUR
         self.projected_billing = project_billing_cost(billing, fixed, hours_reported, hours_expected)
-        self.recent_costs = recent_costs(hourly, today, self.zone)
+        self.recent_costs = recent_costs(breakdown, today, self.zone)
         async_dispatcher_send(self.importer.hass, self.signal)
         async_dispatcher_send(self.importer.hass, COST_UPDATED, str(self.importer.settings["account_number"]))

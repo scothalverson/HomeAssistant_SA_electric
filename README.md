@@ -89,7 +89,9 @@ The **Los Alamos DPU** option reads the existing `sensus_dpu_rates.json` profile
 
 Electric Schedule 6-B uses the local 5–11 p.m. window and the highest one-hour demand in each DPU billing period. Gas is priced using the effective rate and heat content for each portion of the billing period. Water follows the seasonal residential tiers. Billing estimates include service fees and tax. Daily consumption estimates include commodity and tax. When one DPU account has electricity, gas, and water estimates for the same billing period, the **Sensus Analytics Total Billing Cost** sensor shows their sum. Missing Sensus readings leave costs incomplete. Import data alone cannot price separately metered solar exports, and the estimates cover electricity, gas, and water charges.
 
-The combined sensor also exposes a projection for the full billing cycle and per-utility costs for yesterday and the last seven completed days. The projection extrapolates usage costs from reported hours and includes service charges and recorded demand once. The historical breakdown includes reported and expected hour counts so a dashboard can show missing periods separately from zero usage.
+The combined sensor also exposes a projection for the full billing cycle and per-utility costs for yesterday and the last seven completed days. The standard projection extrapolates usage costs from reported hours and includes service charges and recorded demand once.
+
+For each utility, `recent_costs` has `yesterday` and `last_week` entries. The `cost` field shows consumption charges with applicable tax, including any export credits. Monthly `service_fee` and incremental `demand_charge` amounts appear separately when posted. The `total` field includes all three amounts before display rounding. A week spanning a reset can include demand increases from both cycles. Use `hours_reported` and `hours_expected` to distinguish partial readings from zero usage. Recorded hourly cost statistics and monthly bills still include all charges. To show both tables, add the [Recent costs card](dashboard/recent-costs.yaml) as a manual dashboard card and adjust the combined sensor ID if needed.
 
 The DPU electric meter exposes four demand sensors. **Peak Demand** gives the highest hourly average in kW since the last meter read. **Peak Demand Time** marks the start of the first hour that reached that peak. **Demand Charge** shows the amount before tax, with the tax-inclusive amount in `charge_with_tax`. The billing estimate already includes this charge. **Demand Headroom** subtracts the latest reported hourly average from the peak. Check `latest_hour_start`, `latest_hour_end`, and `latest_hour_kw` for the interval used. Sensus reports completed hours with a delay, so this margin describes past usage only. All four sensors wait for the first reading of each cycle and recalculate when readings are corrected.
 
@@ -108,6 +110,38 @@ See [DPU rates and fees](https://www.losalamosnm.gov/Services/Public-Utilities/R
 Only gas prices and heat content are retrieved from the county. Choose **Check daily at 8:15 AM** for built-in updates in Home Assistant local time, **Use an existing Home Assistant automation** to keep calling `sensus_analytics_electric.update_dpu_gas_rates` on your own schedule, or **Manual rates only** to skip scheduled downloads. Existing profiles default to the existing automation option. The lookup checkbox previews a published rate without saving. Electricity, water, taxes and service fees are maintained locally.
 
 The action downloads the official schedule when the rate window starting on the 8th is missing. Later runs retry if DPU publishes late. The action adds verified rates and heat content to the local profile and recalculates gas costs without restarting Home Assistant. Set `force: true` to check the published schedule even when the current window is already covered.
+
+## Weather-based bill forecasts
+
+Under **Settings → Devices & services → Sensus Analytics Utilities → Configure → Weather and bill forecast**, enable each meter you want to compare. Forecasts default to **Off**. Select **Shadow** to compare estimates without changing the projection. Select **Primary** to use this meter’s weather estimate in the Advanced or DPU combined projection. Missing or out-of-cycle estimates fall back to the usual calculation per meter. The original remains available as `standard_projected_billing_cost`. Switching modes preserves the model and comparison history. Recorded meter statistics and Energy cost series stay unchanged.
+
+* **Home Assistant** uses a weather entity with daily highs and the historical temperatures supplied by your Sensus portal. Coverage depends on the provider. Select Open-Meteo if the portal has no temperature history.
+* **[Open-Meteo](https://open-meteo.com/)** provides [up to 16 days including today](https://open-meteo.com/en/docs) and [historical weather](https://open-meteo.com/en/docs/historical-weather-api). The map starts at your Home Assistant location. Move the pin to use an approximate location. Saving this option sends coordinates, time zone and weather query parameters to Open-Meteo. Meter readings and account credentials stay local. See [provider terms and attribution](https://open-meteo.com/en/terms).
+
+The model uses complete local days from recorded hourly statistics, including 23- and 25-hour days. It needs 28 days matched to weather. Use the integration’s history import for earlier readings. Each meter learns a separate baseline, weekend effect and response to daily high temperatures. Both electric and gas meters can respond to cold and heat, including homes with mixed heating. Water can respond to hot days and precipitation. Associations cannot identify equipment with certainty.
+
+By default the model checks for a new fit weekly over a rolling year and adjusts for the last three weeks of use. Set the training window, retraining interval, equipment change date, excluded dates and temperature responses per meter. Thresholds refer to the outdoor daily high. Changing the source or model settings starts a new comparison. **Developer tools → Actions → Sensus Analytics Utilities → Manage weather forecast** lets an administrator refresh estimates, retrain immediately, swap to the previous compatible fit or reset the saved model and comparison history. Turning forecasting off retains private local storage. Removing the meter removes that storage.
+
+### Reading the estimates
+
+* **Sensus Analytics Electric / Gas / Water Weather Forecast** shows the current cycle estimate. **Sensus Analytics Total Weather Forecast** requires exactly one of each utility on the same portal, account, pricing mode and billing period. Simple pricing uses calendar months. Only the three metered utilities are included.
+* Estimates refresh hourly. Weather updates every six hours, with cached forecasts during outages. After daily forecasts end, the model uses weather around the same time of year or recent weather when history is short. Open-Meteo supplies three years of history. The low and high scenarios vary modeled consumption by the median absolute training residual. They are illustrative, with no guaranteed coverage.
+* Reported hours take priority. The model allocates the rest by learned weekday and weekend hourly patterns. Advanced and DPU pricing apply configured time-of-use rates, tiers, tax, service fees and demand. Unusual peaks, exports and sudden usage changes can be poorly represented. If a published gas schedule ends mid-forecast, only the weather estimate carries the current price forward. Check `gas_rate_assumed_from`.
+* Sensor attributes include training days, cold and hot responses, modeled hours, estimated remaining temperature-related charges, and validation error in usage units. Validation holds out up to 28 recent days using known weather. This is a historical check.
+* **Live accuracy** freezes the first prediction each day for tomorrow and the day seven days ahead. After complete readings arrive, it compares both with a trailing seven-day usage average over up to 90 days. Error is total absolute error divided by total absolute usage. Lower is better. Blank scores indicate insufficient data or zero usage. After complete billing cycles, `shadow_bill_mae` and `standard_bill_mae` compare paired daily estimates against completed cycles repriced from actual meter readings. These comparisons cover up to a year and can reflect corrected readings. They do not compare against a utility statement.
+
+### Optional Energy Costs graph
+
+Copy [sensus-forecast-card.js](dashboard/sensus-forecast-card.js) into `/config/www/` and add `/local/sensus-forecast-card.js` under **Dashboards → Resources** as a JavaScript module. Reload the browser, then add a manual card with the following configuration. Adjust IDs if you renamed your sensors.
+
+```yaml
+type: custom:sensus-forecast-card
+electric: sensor.sensus_analytics_electric_weather_forecast
+gas: sensor.sensus_analytics_gas_weather_forecast
+water: sensor.sensus_analytics_water_weather_forecast
+```
+
+The card reads each sensor’s `daily_forecast` attribute. Bars show daily usage charges with applicable tax, excluding cycle service and demand fees. The line shows forecast highs from the electric meter’s weather source. Tap a day or use the arrow keys for prices and precipitation. Use the same location for all three meters. Future dates may cross a cycle boundary. No other graph library is required.
 
 ## Development
 

@@ -61,3 +61,23 @@ retry_missing_hours:
       selector:
         config_entry:
           integration: sensus_analytics_electric
+manage_forecast:
+  name: Manage weather forecast
+  description: Refresh estimates, refit now, swap back to the previous model, or erase this meter’s model and comparison history and start learning again. Recorded usage is unaffected.
+  fields:
+    config_entry_id:
+      name: Meter
+      required: true
+      selector:
+        config_entry:
+          integration: sensus_analytics_electric
+    action:
+      name: Action
+      required: true
+      selector:
+        select:
+          options:
+            - refresh
+            - retrain
+            - rollback
+            - reset

@@ -46,6 +46,30 @@ def async_setup_services(hass):
 
     async_track_time_change(hass, scheduled_gas_update, hour=8, minute=15, second=0)
 
+    async def manage_forecast(call):
+        entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
+        if (
+            entry is None
+            or entry.domain != DOMAIN
+            or not hasattr(entry, "runtime_data")
+            or not (forecast := entry.runtime_data.statistics.forecast)
+        ):
+            raise ServiceValidationError("Choose a loaded Sensus meter with shadow forecasting enabled")
+        await forecast.refresh(call.data["action"])
+
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "manage_forecast",
+        manage_forecast,
+        schema=vol.Schema(
+            {
+                vol.Required("config_entry_id"): str,
+                vol.Required("action"): vol.In(["refresh", "retrain", "rollback", "reset"]),
+            }
+        ),
+    )
+
     async def refresh(call):
         for entry in hass.config_entries.async_loaded_entries(DOMAIN):
             if call.data.get("config_entry_id") in (None, entry.entry_id):

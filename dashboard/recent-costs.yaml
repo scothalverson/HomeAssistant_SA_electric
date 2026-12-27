@@ -1,0 +1,40 @@
+type: markdown
+title: Recent costs
+content: |
+  {% set data = state_attr('sensor.sensus_analytics_total_billing_cost', 'recent_costs') or {} %}
+  {% set meters = [('electric', 'Electricity'), ('gas', 'Gas'), ('water', 'Water')] %}
+  {% macro amount(utility, window, field='cost') -%}
+  {%- set row = data.get(utility, {}).get(window, {}) -%}
+  {%- if row.get(field) is number and row.get('total') is number -%}
+  ${{ '%.2f' | format(row[field]) }}{% if row.hours_reported < row.hours_expected %} (partial){% endif %}
+  {%- else -%}
+  No readings
+  {%- endif -%}
+  {%- endmacro %}
+  {% macro consumption(window) -%}
+  {%- set ns = namespace(value=0, ready=true) -%}
+  {%- for key, label in meters -%}
+  {%- set r = data.get(key, {}).get(window, {}) -%}
+  {%- if r.get('cost') is number and r.get('total') is number and r.hours_reported == r.hours_expected -%}
+  {%- set ns.value = ns.value + r.cost -%}
+  {%- else -%}
+  {%- set ns.ready = false -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {{ ('$%.2f' | format(ns.value)) if ns.ready else 'Incomplete' }}
+  {%- endmacro %}
+  | Usage | Yesterday | Last 7 days |
+  | :-- | --: | --: |
+  {% for key, label in meters -%}
+  | {{ label }} | {{ amount(key, 'yesterday') }} | {{ amount(key, 'last_week') }} |
+  {% endfor -%}
+  | **Total** | **{{ consumption('yesterday') }}** | **{{ consumption('last_week') }}** |
+
+  | Other charges | Yesterday | Last 7 days |
+  | :-- | --: | --: |
+  {% for key, label in meters -%}
+  | {{ label }} service | {{ amount(key, 'yesterday', 'service_fee') }} | {{ amount(key, 'last_week', 'service_fee') }} |
+  {% endfor -%}
+  | Electric demand | {{ amount('electric', 'yesterday', 'demand_charge') }} | {{ amount('electric', 'last_week', 'demand_charge') }} |
+
+  Includes tax. The last 7 days exclude today. Monthly service fees appear once per cycle. Demand shows increases in the cycle’s highest hourly use.

@@ -10,6 +10,7 @@ from custom_components.sensus_analytics_electric.dpu import (
     ZONE,
     DpuCostImporter,
     DpuTariffs,
+    HourCharges,
     cycle_start,
     demand_summary,
     next_cycle_start,
@@ -195,9 +196,24 @@ def test_recent_costs_counts_both_repeated_hours_and_distinguishes_zero_from_mis
     first = hour(11, 1, 1).astimezone(UTC)
     second = hour(11, 1, 1).replace(fold=1).astimezone(UTC)
     today = date(2026, 11, 2)
-    assert recent_costs({first: 0, second: 0, hour(11, 2, 0).astimezone(UTC): 3}, today) == {
-        "yesterday": {"cost": 0, "hours_reported": 2, "hours_expected": 25},
-        "last_week": {"cost": 0, "hours_reported": 2, "hours_expected": 169},
+    zero = HourCharges(0, 0, 0)
+    assert recent_costs({first: zero, second: zero, hour(11, 2, 0).astimezone(UTC): HourCharges(3, 0, 0)}, today) == {
+        "yesterday": {
+            "cost": 0,
+            "service_fee": 0,
+            "demand_charge": 0,
+            "total": 0,
+            "hours_reported": 2,
+            "hours_expected": 25,
+        },
+        "last_week": {
+            "cost": 0,
+            "service_fee": 0,
+            "demand_charge": 0,
+            "total": 0,
+            "hours_reported": 2,
+            "hours_expected": 169,
+        },
     }
     assert recent_costs({}, today)["yesterday"]["cost"] is None
 
@@ -207,3 +223,42 @@ def test_projection_extends_only_the_usage_portion_of_the_bill(tariffs):
     assert project_billing_cost(80, 30, 720, 720) == 80
     assert project_billing_cost(40, 30, 23, 720) is None
     assert next_cycle_start(date(2026, 10, 22), tariffs.read_day, tariffs.overrides) == date(2026, 11, 25)
+
+
+@pytest.mark.parametrize(
+    ("utility", "unit", "usage", "expected", "service", "demand"),
+    [
+        ("electric", "kWh", 4, 0.44, 22.5, 4),
+        ("gas", "CCF", 14, 11 * 0.76, 15.53, 0),
+        ("water", "gal", 300, 2.439, 18.03, 0),
+    ],
+)
+def test_recent_costs_separate_first_day_charges(tariffs, utility, unit, usage, expected, service, demand):
+    day = date(2026, 12, 22)
+    h = hour(12, 22, 0).astimezone(UTC)
+    breakdown = {}
+    readings = {h: usage}
+    original = tariffs.calculate(utility, unit, readings, day)
+    priced = tariffs.calculate(utility, unit, readings, day, breakdown=breakdown)
+    assert original == priced
+    charges = recent_costs(breakdown, date(2026, 12, 23))["yesterday"]
+    tax = 1 + tariffs.rate_on(utility, day)["tax"]
+    assert charges["cost"] == round(expected * tax, 2)
+    assert charges["service_fee"] == round(service * tax, 2)
+    assert charges["demand_charge"] == round(demand * tax, 2)
+    assert charges["total"] == round(original[2], 2)
+    assert charges["hours_reported"] == 1
+
+
+def test_recent_week_preserves_prior_peak_and_captures_increments_across_reset(tariffs):
+    readings = {hour(12, 1, 0): 5, hour(12, 21, 17): 7, hour(12, 22, 0): 2, hour(12, 22, 17): 4, hour(12, 23, 5): 20}
+    breakdown = {}
+    hourly, *_ = tariffs.calculate("electric", "kWh", readings, date(2026, 12, 23), breakdown=breakdown)
+    recent = recent_costs(breakdown, date(2026, 12, 23))
+    assert recent["yesterday"]["demand_charge"] == round(4 * 1.076875, 2)
+    week = recent["last_week"]
+    assert week["hours_reported"] == 3
+    assert week["cost"] == round((11 * 0.197 + 2 * 0.11) * 1.076875, 2)
+    assert week["service_fee"] == round(22.50 * 1.076875, 2)
+    assert week["demand_charge"] == round((7 - 5 + 4) * 1.076875, 2)
+    assert week["total"] == round(sum(v for h, v in hourly.items() if h.day in (21, 22)), 2)

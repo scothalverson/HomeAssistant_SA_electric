@@ -245,7 +245,7 @@
       },
       "init": {
         "title": "Meter settings",
-        "description": "**{utility}** · {unit} · {mode} pricing\n\nChange prices and billing dates, adjust how often readings are checked, or update your portal login.",
+        "description": "**{utility}** · {unit} · {mode} pricing\n\nChange prices and billing dates, set up a weather forecast, adjust reading checks, or update your portal login.",
         "data": {
           "setting": "What would you like to change?"
         },
@@ -396,6 +396,46 @@
           "hourly_grace_hour": "Wait until this local time to flag gaps in yesterday’s readings.",
           "meter_stale_hours": "Flag the latest reading as overdue after this many hours. Enter 1 to 720."
         }
+      },
+      "forecast": {
+        "title": "Weather and bill forecast",
+        "description": "Choose a daily Home Assistant weather entity to pair with Sensus history. If you have no forecast or want a longer outlook, choose Open-Meteo. Select shadow or primary on the next screen.",
+        "data": {
+          "source": "Weather source"
+        },
+        "data_description": {
+          "source": "Open-Meteo receives your selected location and time zone for historical and forecast weather. Meter data stays in Home Assistant. Off stops forecasts and retains local model history."
+        }
+      },
+      "model": {
+        "title": "Train this meter’s model",
+        "description": "Use the defaults for automatic learning. Thresholds refer to outdoor highs, not thermostat settings. Changing the weather source or training rules starts a new comparison.",
+        "data": {
+          "entity": "Daily forecast",
+          "location": "Open-Meteo location",
+          "window": "Training history",
+          "cadence": "Retrain every",
+          "heat": "Heating response",
+          "cool": "Cooling or hot weather response",
+          "heat_point": "Heating threshold",
+          "cool_point": "Hot weather threshold",
+          "since": "Learn only from this date",
+          "exclude": "Dates to skip",
+          "mode": "How should the forecast be used?"
+        },
+        "data_description": {
+          "entity": "Choose a weather entity with daily highs. This option requires historical temperatures from your Sensus portal.",
+          "location": "Defaults to Home Assistant’s location. Move the pin to use another location. Saving allows weather requests for this point.",
+          "window": "Use the most recent 30 to 730 days. At least 28 complete days with matching weather are needed.",
+          "cadence": "How often to check for a better fit. The bill refreshes hourly between checks.",
+          "heat": "Learn whether consumption rises on cold days. Choose Ignore for a meter that never supplies heat.",
+          "cool": "Learn whether consumption rises on hot days. For water this can capture outdoor use, including irrigation.",
+          "heat_point": "Optional daily outdoor high below which heating use increases. Leave blank to learn it.",
+          "cool_point": "Optional daily outdoor high above which use increases. Leave blank to learn it.",
+          "since": "Optional. Set this after changing equipment or moving in.",
+          "exclude": "Optional. Enter vacation or unusual days as comma-separated dates in YYYY-MM-DD format.",
+          "mode": "Shadow keeps the usual bill projection for comparison. Primary uses this meter’s weather estimate in the combined Advanced or DPU projection when available. Recorded charges never change."
+        }
       }
     },
     "error": {
@@ -416,7 +456,8 @@
       "gas_end": "Gas coverage must end on the 8th after the last rate.",
       "gas_gap": "Each month through the end of gas coverage needs a rate.",
       "write_failed": "The rate profile could not be saved. Check Home Assistant file permissions.",
-      "county_unavailable": "Could not verify this month’s county schedule. Retry later or turn off lookup and enter the rate manually."
+      "county_unavailable": "Could not verify this month’s county schedule. Retry later or turn off lookup and enter the rate manually.",
+      "thresholds": "The cooling threshold must be at least as high as the heating threshold."
     },
     "abort": {
       "stale": "The shared rates changed while you were editing. Reopen Rates and billing to review the latest values."

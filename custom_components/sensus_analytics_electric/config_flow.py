@@ -12,10 +12,16 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from .api import AuthenticationError, SensusAnalyticsApiClient, SensusAnalyticsApiClientError
 from .const import DOMAIN, LEGACY_DOMAINS, UNITS
 from .data import pricing_mode, settings
+from .forecast_flow import ForecastFlow
 from .health import DEFAULT_HOURLY_GRACE, DEFAULT_METER_AGE
 from .rate_flow import METERS, MODES, RateFlow, choices
 
-SETTINGS = {"rates": "Rates and billing", "alerts": "Data updates and alerts", "meter": "Meter and sign-in"}
+SETTINGS = {
+    "forecast": "Weather and bill forecast",
+    "rates": "Rates and billing",
+    "alerts": "Data updates and alerts",
+    "meter": "Meter and sign-in",
+}
 SETUP = {"utility": "Add a new meter", "migrate": "Replace a gas or water integration"}
 PASSWORD = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
 
@@ -210,10 +216,12 @@ def settings_legacy(entry):
     )
 
 
-class SensusAnalyticsOptionsFlow(RateFlow, config_entries.OptionsFlow):
+class SensusAnalyticsOptionsFlow(ForecastFlow, RateFlow, config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         self._data = settings(self.config_entry)
         if user_input is not None:
+            if user_input["setting"] == "forecast":
+                return await self.async_step_forecast()
             if user_input["setting"] == "alerts":
                 return await self.async_step_alerts()
             if user_input["setting"] == "meter":
