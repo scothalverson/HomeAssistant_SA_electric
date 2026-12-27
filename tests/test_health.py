@@ -35,16 +35,18 @@ async def test_health_reports_missing_and_overdue_once_then_clears(hass, monkeyp
     monkeypatch.setattr(health_module.persistent_notification, "async_dismiss", dismiss)
     incomplete = date(2026, 12, 10)
     summary = SimpleNamespace(settings={}, data={"latestReadTime": (current - timedelta(days=3)).timestamp() * 1000})
-    importer = SimpleNamespace(missing_hours=AsyncMock(return_value={incomplete: {current.astimezone(UTC)}}))
+    importer = SimpleNamespace(
+        costs=None, async_maintain=AsyncMock(return_value={incomplete: {current.astimezone(UTC)}})
+    )
     monitor = DataHealthCoordinator(hass, entry(hass), summary, importer)
     result = await monitor._async_update_data()
     assert result["status"] == "overdue_and_incomplete"
     assert result["missing_hours_by_date"] == {"2026-12-10": 1}
-    importer.missing_hours.assert_awaited_with(date(2026, 12, 4), incomplete)
+    importer.async_maintain.assert_awaited_with(date(2026, 12, 4), incomplete, current)
     await monitor._async_update_data()
     create.assert_called_once()
     summary.data["latestReadTime"] = current.timestamp() * 1000
-    importer.missing_hours.return_value = {incomplete: set()}
+    importer.async_maintain.return_value = {incomplete: set()}
     result = await monitor._async_update_data()
     assert result["status"] == "complete"
     assert result["complete_dates"] == ["2026-12-10"]

@@ -86,7 +86,8 @@ async def test_empty_summary_imports_verified_hours_then_recovers(hass, monkeypa
     for key in ("meter_odometer", "latest_meter_read", "last_read", "billing_usage"):
         assert SensusSensor(c, config, key).native_value is None
     importer = AsyncMock()
-    importer.missing_hours.return_value = {}
+    importer.async_maintain.return_value = {}
+    importer.costs = None
     health = DataHealthCoordinator(hass, config, c, importer)
     assert (await health._async_update_data())["status"] == "hourly_only"
     assert await c._async_update_data() == c.data

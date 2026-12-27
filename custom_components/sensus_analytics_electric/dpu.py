@@ -13,6 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, LOGGER
 from .coverage import day_hours, day_start
+from .units import as_float, convert_usage
 
 RATE_FILE = "sensus_dpu_rates.json"
 COST_UPDATED = f"{DOMAIN}_dpu_cost_updated"
@@ -39,6 +40,38 @@ def next_cycle_start(start, read_day, overrides):
     """Return the first day of the following billing cycle."""
     month = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
     return reading_date(month, read_day, overrides)
+
+
+def portal_cycle_start(readings, today, zone, summary, settings):
+    """Find a unique reset by comparing complete days with the portal's month-to-date usage."""
+    billing, daily = as_float(summary.get("billingUsage")), as_float(summary.get("dailyUsage"))
+    if billing is None or daily is None or billing <= daily or summary.get("hourly_only"):
+        return None
+    source = summary.get("usageUnit")
+
+    def convert(value):
+        return convert_usage(value, source, settings["unit_type"], float(settings.get("gas_heat_content_factor", 1)))
+
+    target = convert(billing - daily)
+    if target is None:
+        return None
+    # Summary and hourly values can differ by rounding in the portal's native unit.
+    tolerance = convert(0.1)
+    total = 0
+    match = None
+    for offset in range(1, 33):
+        day = today - timedelta(days=offset)
+        hours = day_hours(day, zone)
+        if not hours.issubset(readings) or any(readings[h] < 0 for h in hours):
+            return None
+        total += sum(readings[h] for h in hours)
+        if total > target + tolerance:
+            return match
+        if abs(total - target) <= tolerance:
+            if match is not None:
+                return None
+            match = day
+    return None
 
 
 def recent_costs(hourly, today, zone=ZONE):
@@ -137,7 +170,7 @@ class DpuTariffs:
         self.advanced = advanced
         self.start = date.fromisoformat(profile["start_date"])
         self.read_day = profile["meter_read_day"]
-        if not 1 <= self.read_day <= 31 or (not advanced and self.read_day not in (1, 8, 15, 22)):
+        if not 1 <= self.read_day <= 31:
             raise ValueError("Invalid meter read day")
         self.overrides = {
             stamp.replace(day=1): stamp for stamp in map(date.fromisoformat, profile.get("actual_read_dates", []))
@@ -246,6 +279,7 @@ class DpuCostImporter:
         self.signal = f"{DOMAIN}_dpu_cost_{importer.entry.entry_id}"
         self.day = None
         self.samples = {}
+        self.portal_start = None
         self.daily = None
         self.billing = None
         self.billing_start = None
@@ -254,11 +288,11 @@ class DpuCostImporter:
         self.demand = None
         self.recent_costs = {}
 
-    async def async_refresh(self, recorder, usage_changed):
+    async def async_refresh(self, recorder, usage_changed, *, reconcile=False):
         """Recompute affected costs after recorder imports and on initial setup."""
         now = datetime.now(UTC)
         today = now.astimezone(self.zone).date()
-        if not usage_changed and today == self.day:
+        if not reconcile and not usage_changed and today == self.day:
             return
         start = day_start(self.tariffs.start, self.zone)
         rows = await self.importer._rows(recorder, start, now, {"state"})
@@ -272,12 +306,29 @@ class DpuCostImporter:
         except (KeyError, TypeError, ValueError) as err:
             LOGGER.error("Invalid %s DPU rate configuration: %s", self.utility, err)
             return
+        if reconcile:
+            summary = self.importer.entry.runtime_data.coordinator
+            self.portal_start = portal_cycle_start(
+                readings,
+                today,
+                self.zone,
+                (summary.data or {}) if summary.last_update_success else {},
+                self.importer.settings,
+            )
         samples = {}
         total = 0
         for hour, cost in hourly.items():
             total += cost
             samples[hour] = StatisticData(start=hour, state=round(cost, 6), sum=round(total, 6))
-        changed = [sample for key, sample in samples.items() if self.samples.get(key) != sample]
+        previous = self.samples
+        if reconcile:
+            # Compare against what HA actually stored, including cumulative cost after late corrections.
+            stored = await self.importer._rows(recorder, start, now, {"state", "sum"}, statistic_id=self.statistic_id)
+            previous = {}
+            for row in stored:
+                hour = dt_util.utc_from_timestamp(row["start"])
+                previous[hour] = StatisticData(start=hour, state=row.get("state"), sum=row.get("sum"))
+        changed = [sample for key, sample in samples.items() if previous.get(key) != sample]
         if changed:
             metadata = StatisticMetaData(
                 mean_type=StatisticMeanType.NONE,

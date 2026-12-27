@@ -33,7 +33,7 @@
           "meter_number": "Meter number",
           "unit_type": "Usage unit",
           "update_interval_minutes": "Refresh interval (minutes)",
-          "data_alerts": "Notify me about missing data",
+          "data_alerts": "Data and billing alerts",
           "hourly_grace_hour": "Daily deadline",
           "meter_stale_hours": "Reading age limit (hours)"
         },
@@ -45,7 +45,7 @@
           "meter_number": "Use the identifier beside this utility in the portal. Keep any leading zeros.",
           "unit_type": "Choose carefully. Changing units later requires a separate entry. DPU uses kWh or MWh for electricity, CCF for gas and gal for water.",
           "update_interval_minutes": "Check the portal summary every 5 to 1,440 minutes. Hourly history follows a separate schedule.",
-          "data_alerts": "Show a Home Assistant notification until the data recovers. Data Health still runs when alerts are off.",
+          "data_alerts": "Show a Home Assistant notice for gaps, late readings, billing date mismatches or expiring gas rates. Automatic checks and repairs continue when alerts are off.",
           "hourly_grace_hour": "Wait until this local time to flag gaps in yesterday’s readings.",
           "meter_stale_hours": "Flag the latest reading as overdue after this many hours. Enter 1 to 720."
         }
@@ -383,16 +383,16 @@
       },
       "alerts": {
         "title": "Data updates and alerts",
-        "description": "**{utility}** · Data Health checks for late readings and gaps in the last seven days every 30 minutes.",
+        "description": "**{utility}** · Every 30 minutes, Data Health checks for late readings, gaps in up to 90 days of history and billing issues. Missing hours are retried automatically.",
         "data": {
           "update_interval_minutes": "Refresh interval (minutes)",
-          "data_alerts": "Notify me about missing data",
+          "data_alerts": "Data and billing alerts",
           "hourly_grace_hour": "Daily deadline",
           "meter_stale_hours": "Reading age limit (hours)"
         },
         "data_description": {
           "update_interval_minutes": "Check the portal summary every 5 to 1,440 minutes. Hourly history follows a separate schedule.",
-          "data_alerts": "Show a Home Assistant notification until the data recovers. Data Health still runs when alerts are off.",
+          "data_alerts": "Show a Home Assistant notice for gaps, late readings, billing date mismatches or expiring gas rates. Automatic checks and repairs continue when alerts are off.",
           "hourly_grace_hour": "Wait until this local time to flag gaps in yesterday’s readings.",
           "meter_stale_hours": "Flag the latest reading as overdue after this many hours. Enter 1 to 720."
         }

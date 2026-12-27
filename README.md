@@ -49,7 +49,15 @@ Actions under `sensus_analytics_electric`:
 - `retry_missing_hours`: check the recorder and request only dates with missing hours. It fills missing hours, preserves readings already recorded, and reports what is still missing. Provide `start_date`, `end_date`, and optionally `config_entry_id` to check historical gaps. The default range is the most recent seven days whose reporting windows have closed.
 - `restore_legacy`: roll back a migrated gas/water entry by `config_entry_id`.
 
-Each meter has a **Data Health** sensor showing complete dates and how many hours are missing from each incomplete date in the last seven days. The integration creates a Home Assistant notification when a meter reading is more than 48 hours old or hourly data is incomplete after 6 p.m. local time on the following day. It updates the existing notice when the affected dates change and clears it once the data recovers. You can change the two thresholds or disable notifications in the meter settings. The sensor still shows coverage when notifications are disabled.
+### Data health and automatic repairs
+
+Every 30 minutes, **Data Health** checks up to 90 days of imported history. The latest seven days past their reporting deadline appear in `complete_dates` and `missing_hours_by_date`. Older gaps appear in `historical_missing_hours_by_date` and can set the state to `historical_gaps`. Reports distinguish recorded zeros from missing readings and account for daylight saving time.
+
+Each check retries up to three incomplete dates. Recent gaps are eligible again after six hours and older ones after 24 hours. A reload resets these delays. Only missing hours from a matching meter are added. Use **Retry missing hourly readings** with explicit dates to check sooner or search further back. If the portal has no readings, the dates remain flagged while in the history window.
+
+Advanced and DPU pricing also compare recorded hourly costs and cumulative totals with a fresh calculation from stored usage. This catches missed corrections even if the next poll returns unchanged readings. Billing totals, demand and projections are recalculated with the same schedule.
+
+By default, Home Assistant warns when a meter reading is over 48 hours old or yesterday’s hourly data is incomplete after 6 PM local time. One notification per meter also covers historical gaps, billing date mismatches and expiring gas rates. **Data updates and alerts** controls the thresholds and notifications. Checks and repairs continue when alerts are off.
 
 Credentials stay in Home Assistant config entries and are never logged. Each entry reuses its own asynchronous cookie session and renews it when the portal expires it. Summary polling defaults to five minutes and is configurable. Today's hourly electricity and gas readings are checked every 15 minutes. Yesterday’s hourly data is checked every 15 minutes until a full day is available, then hourly to pick up corrections.
 
@@ -85,13 +93,17 @@ The combined sensor also exposes a projection for the full billing cycle and per
 
 The DPU electric meter exposes four demand sensors. **Peak Demand** gives the highest hourly average in kW since the last meter read. **Peak Demand Time** marks the start of the first hour that reached that peak. **Demand Charge** shows the amount before tax, with the tax-inclusive amount in `charge_with_tax`. The billing estimate already includes this charge. **Demand Headroom** subtracts the latest reported hourly average from the peak. Check `latest_hour_start`, `latest_hour_end`, and `latest_hour_kw` for the interval used. Sensus reports completed hours with a delay, so this margin describes past usage only. All four sensors wait for the first reading of each cycle and recalculate when readings are corrected.
 
-For users who maintain the file directly, the profile contains `start_date`, the first date to price, and `meter_read_day` (1, 8, 15, or 22). Set `start_date` to the start of a known billing period. Add exceptions to the nominal read day in `actual_read_dates` as ISO dates. The rate sections are:
+For users who maintain the file directly, the profile contains `start_date`, the first date to price, and `meter_read_day` (1 through 31). Set `start_date` to the start of a known billing period. Short months use their last day if necessary. Add exceptions to the nominal read day in `actual_read_dates` as ISO dates. The rate sections are:
 
 - `electric`: `on_peak` and `off_peak` in dollars per kWh, `demand` in dollars per kW, `service_fee` in dollars per cycle, and `tax` as a fraction. The editor stores these fields in the dated `rates` list after the first edit. Legacy single-rate profiles are still supported.
 - `gas`: `service_fee`, `elevation_factor`, `tax`, and `rates`, a list of `start` dates with `price` in dollars per therm and `heat_content` from DPU. `rates_end` is the exclusive end of the published schedule.
 - `water`: `tax` and `rates`, a list of `start` dates with `service_fee`, the October–April `flat` price, and three May–September `peak` prices, all commodity prices in dollars per thousand gallons.
 
 See [DPU rates and fees](https://www.losalamosnm.gov/Services/Public-Utilities/Rates-and-Fees) for the tariff schedules.
+
+**Billing calendar checks** compare Sensus billing usage minus today’s usage with consecutive complete days of hourly readings. Data Health shows `configured_cycle_start`, `estimated_portal_cycle_start` and `billing_date_mismatch`. Two consecutive checks must point to the same different date before a warning is issued. Ambiguous readings, gaps and hourly-only reporting can prevent a match. Calendar changes always require your input.
+
+**Gas coverage** is shown in the gas Data Health attributes `gas_rates_end` (the first uncovered date) and `gas_rate_status`. Normal scheduled updates start looking for the next published rate three days before coverage ends. If coverage still ends within two days, Home Assistant warns you and updates the notice on expiry. The warning clears on the next health check after coverage is extended. Manual mode still requires you to update the schedule.
 
 Only gas prices and heat content are retrieved from the county. Choose **Check daily at 8:15 AM** for built-in updates in Home Assistant local time, **Use an existing Home Assistant automation** to keep calling `sensus_analytics_electric.update_dpu_gas_rates` on your own schedule, or **Manual rates only** to skip scheduled downloads. Existing profiles default to the existing automation option. The lookup checkbox previews a published rate without saving. Electricity, water, taxes and service fees are maintained locally.
 

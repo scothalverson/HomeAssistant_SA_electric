@@ -137,7 +137,7 @@ class SensusSensor(CoordinatorEntity, SensorEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        if pricing_mode(self.settings) != "simple" and self.key in ("billing_cost", "daily_fee"):
+        if pricing_mode(self.settings) != "simple" and self.key in ("billing_cost", "daily_fee", "billing_usage"):
             costs = self.entry.runtime_data.statistics.costs
             if costs is not None:
                 self.async_on_remove(async_dispatcher_connect(self.hass, costs.signal, self.async_write_ha_state))
@@ -195,6 +195,10 @@ class SensusSensor(CoordinatorEntity, SensorEntity):
         now = datetime.now(tz)
         if self.key == "daily_usage" or (self.utility == "water" and self.key == "daily_fee"):
             return now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if self.key == "billing_usage" and pricing_mode(self.settings) != "simple":
+            costs = self.entry.runtime_data.statistics.costs
+            if costs is not None:
+                return costs.billing_start
         if self.key == "billing_usage" or (self.utility == "water" and self.key == "billing_cost"):
             return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         if self.key == "last_hour_usage":
@@ -352,7 +356,15 @@ class SensusDataHealthSensor(CoordinatorEntity, SensorEntity):
     """Show which recent days have usable archived readings."""
 
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["complete", "hourly_only", "overdue", "incomplete", "overdue_and_incomplete", "unknown"]
+    _attr_options = [
+        "complete",
+        "hourly_only",
+        "historical_gaps",
+        "overdue",
+        "incomplete",
+        "overdue_and_incomplete",
+        "unknown",
+    ]
 
     def __init__(self, entry):
         super().__init__(entry.runtime_data.health)

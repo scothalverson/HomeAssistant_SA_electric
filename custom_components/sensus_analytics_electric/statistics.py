@@ -23,6 +23,8 @@ from .sensor import timestamp
 from .units import convert_usage
 
 IMPORT_CHUNK_HOURS = 31 * 24
+HISTORY_DAYS = 90
+RETRY_BATCH = 3
 
 
 def hourly_usage(rows, data):
@@ -53,6 +55,7 @@ class StatisticsImporter:
         self.fingerprint = None
         self.provisional_fingerprint = None
         self.costs = None
+        self.next_retry = {}
         self.source = "sensus_analytics" if data["utility"] == "water" and data.get("legacy_entry_id") else DOMAIN
         self.statistic_id = f"{self.source}:{slugify(str(data['account_number']))}_{slugify(str(data['meter_number']))}_{data['utility']}_{slugify(data['unit_type'])}"
 
@@ -147,52 +150,77 @@ class StatisticsImporter:
             usage.update(yesterday)
         return usage
 
-    async def missing_hours(self, first, last):
+    async def missing_hours(self, first, last, *, recent_start=None):
         """Find missing readings in an inclusive local date range."""
         tz = ZoneInfo(self.hass.config.time_zone)
         rows = await self._rows(
             get_instance(self.hass), day_start(first, tz), day_start(last + timedelta(days=1), tz), {"state"}
         )
         present = {dt_util.utc_from_timestamp(row["start"]) for row in rows if row.get("state") is not None}
+        if recent_start is not None:
+            # Do not invent gaps before the meter's first imported day.
+            earliest = min(present).astimezone(tz).date() if present else recent_start
+            first = max(first, min(recent_start, earliest))
         return {day: day_hours(day, tz) - present for day in days_in_range(first, last)}
+
+    async def async_maintain(self, recent_start, last, now):
+        """Audit historical coverage, retry a bounded batch, and verify recorded costs."""
+        first = last - timedelta(days=HISTORY_DAYS - 1)
+        async with self.lock:
+            missing = await self.missing_hours(first, last, recent_start=recent_start)
+            self.next_retry = {d: t for d, t in self.next_retry.items() if missing.get(d) and t > now}
+            candidates = sorted((d for d, gaps in missing.items() if gaps and d not in self.next_retry), reverse=True)
+            batch = {d: missing[d] for d in candidates[:RETRY_BATCH]}
+            if batch:
+                for day in batch:
+                    self.next_retry[day] = now + timedelta(hours=6 if day >= recent_start else 24)
+                recovered, _, _ = await self._retry_hours(batch, automatic=True)
+                if recovered:
+                    missing = await self.missing_hours(first, last, recent_start=recent_start)
+            if self.costs is not None:
+                await self.costs.async_refresh(get_instance(self.hass), False, reconcile=True)
+            return missing
 
     async def async_retry_missing(self, first, last):
         """Request only incomplete days and add only previously missing hours."""
         async with self.lock:
             missing = await self.missing_hours(first, last)
-            tz = ZoneInfo(self.hass.config.time_zone)
-            recovered = {}
-            failures = []
-            for day, hours in missing.items():
-                if not hours:
-                    continue
-                try:
-                    rows = await self.entry.runtime_data.client.async_get_hourly_data(
-                        account_number=self.settings["account_number"],
-                        meter_number=self.settings["meter_number"],
-                        target_date=datetime.combine(day, time.min, tzinfo=tz),
-                    )
-                    for hour, value in hourly_usage(rows, self.settings).items():
-                        if hour in hours:
-                            recovered[hour] = value
-                except SensusAnalyticsApiClientError:
-                    failures.append(day)
-                await asyncio.sleep(0.5)
-            if recovered:
-                recorder = get_instance(self.hass)
-                result = await recorder.async_add_executor_job(
-                    get_last_statistics, self.hass, 1, self.statistic_id, False, {"sum"}
+            return await self._retry_hours(missing, automatic=False)
+
+    async def _retry_hours(self, missing, *, automatic):
+        """Fill only gaps while holding the importer lock."""
+        tz = ZoneInfo(self.hass.config.time_zone)
+        recovered = {}
+        failures = []
+        for day, hours in missing.items():
+            if not hours:
+                continue
+            try:
+                rows = await self.entry.runtime_data.client.async_get_hourly_data(
+                    account_number=self.settings["account_number"],
+                    meter_number=self.settings["meter_number"],
+                    target_date=datetime.combine(day, time.min, tzinfo=tz),
+                    require_meter_id=automatic,
                 )
-                latest = result.get(self.statistic_id, [])
-                last_start = dt_util.utc_from_timestamp(latest[-1]["start"]) if latest else None
-                last_sum = (latest[-1].get("sum") or 0) if latest else 0
-                await self._write_usage(recorder, recovered, last_start, last_sum)
-                if self.costs is not None:
-                    await self.costs.async_refresh(recorder, True)
-            remaining = {
-                day: len(hours - recovered.keys()) for day, hours in missing.items() if hours - recovered.keys()
-            }
-            return len(recovered), remaining, failures
+                for hour, value in hourly_usage(rows, self.settings).items():
+                    if hour in hours:
+                        recovered[hour] = value
+            except SensusAnalyticsApiClientError:
+                failures.append(day)
+            await asyncio.sleep(0.5)
+        if recovered:
+            recorder = get_instance(self.hass)
+            result = await recorder.async_add_executor_job(
+                get_last_statistics, self.hass, 1, self.statistic_id, False, {"sum"}
+            )
+            latest = result.get(self.statistic_id, [])
+            last_start = dt_util.utc_from_timestamp(latest[-1]["start"]) if latest else None
+            last_sum = (latest[-1].get("sum") or 0) if latest else 0
+            await self._write_usage(recorder, recovered, last_start, last_sum)
+            if self.costs is not None and not automatic:
+                await self.costs.async_refresh(recorder, True)
+        remaining = {day: len(hours - recovered.keys()) for day, hours in missing.items() if hours - recovered.keys()}
+        return len(recovered), remaining, failures
 
     async def _write_usage(self, recorder, usage, last_start, last_sum):
         """Merge new readings with recorded hours and rebuild the affected running sums."""
@@ -229,11 +257,12 @@ class StatisticsImporter:
         await recorder.async_block_till_done()
         return len(statistics)
 
-    async def _rows(self, recorder, start, end, types):
+    async def _rows(self, recorder, start, end, types, *, statistic_id=None):
+        statistic_id = statistic_id or self.statistic_id
         response = await recorder.async_add_executor_job(
-            statistics_during_period, self.hass, start, end, {self.statistic_id}, "hour", None, types
+            statistics_during_period, self.hass, start, end, {statistic_id}, "hour", None, types
         )
-        return response.get(self.statistic_id, [])
+        return response.get(statistic_id, [])
 
     async def _sum_before(self, recorder, first):
         for start in (first - timedelta(days=1), datetime(1970, 1, 1, tzinfo=UTC)):

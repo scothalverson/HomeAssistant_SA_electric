@@ -147,7 +147,8 @@ async def async_refresh_gas_schedule(hass, importers, force):
 async def _refresh_schedule(hass, importers, force):
     """Keep the local profile and recorded gas costs current."""
     path = hass.config.path(RATE_FILE)
-    effective = effective_date(datetime.now(ZONE).date())
+    today = datetime.now(ZONE).date()
+    effective = effective_date(today)
     try:
         profile = await hass.async_add_executor_job(load_json, path)
         tariffs = DpuTariffs(profile)
@@ -155,8 +156,10 @@ async def _refresh_schedule(hass, importers, force):
             return {"checked_published": False, "updated": False, "manual": True}
         configured = {date.fromisoformat(row["start"]): row for row in tariffs.gas["rates"]}
         checked = force or effective not in configured or tariffs.gas_end <= effective
-        if checked:
-            required = {effective}
+        # Try the next window early without changing the current month's configured price.
+        preview = not checked and 0 < (tariffs.gas_end - today).days <= 3
+        if checked or preview:
+            required = {tariffs.gas_end} if preview else {effective}
             overdue = tariffs.gas_end
             while overdue <= effective:
                 required.add(overdue)
@@ -165,13 +168,13 @@ async def _refresh_schedule(hass, importers, force):
             published = await hass.async_add_executor_job(read_pdf_rates, document, required)
             # Read again after the network request so a local profile edit is preserved.
             profile = await hass.async_add_executor_job(load_json, path)
-            new_gas = merge_rates(profile["gas"], published, effective)
+            new_gas = merge_rates(profile["gas"], published, tariffs.gas_end if preview else effective)
             updated = new_gas != profile["gas"]
             profile["gas"] = new_gas
             tariffs = DpuTariffs(profile)
             if updated:
                 await hass.async_add_executor_job(partial(save_json, path, profile, atomic_writes=True))
-            rate = published[effective]
+            rate = configured[effective] if preview else published[effective]
         else:
             updated = False
             rate = configured[effective]
@@ -186,4 +189,9 @@ async def _refresh_schedule(hass, importers, force):
                 # Force the next normal import to retry pricing if a recorder write fails.
                 costs.day = None
                 await costs.async_refresh(get_instance(hass), True)
-    return {**rate, "rates_end": tariffs.gas_end.isoformat(), "checked_published": checked, "updated": updated}
+    return {
+        **rate,
+        "rates_end": tariffs.gas_end.isoformat(),
+        "checked_published": checked or preview,
+        "updated": updated,
+    }

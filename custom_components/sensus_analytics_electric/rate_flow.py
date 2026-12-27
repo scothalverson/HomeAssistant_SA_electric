@@ -351,7 +351,7 @@ class RateFlow:
             vol.Required("period", default=current): choices(dates),
             vol.Required("start_date", default=profile["start_date"]): DATE,
             vol.Required("meter_read_day", default=str(profile["meter_read_day"])): choices(
-                {str(day): f"Day {day} of each month" for day in ((1, 8, 15, 22) if self._dpu else range(1, 32))}
+                {str(day): f"Day {day} of each month" for day in range(1, 32)}
             ),
             vol.Optional("actual_read_dates", default=", ".join(profile.get("actual_read_dates", []))): str,
         }
